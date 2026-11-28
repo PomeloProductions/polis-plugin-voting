@@ -8,10 +8,12 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\ServiceProvider;
 use Polis\Plugin\Voting\Console\BackfillItemRanksCommand;
 use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
+use Polis\Plugin\Voting\Contracts\RankingRecalculator;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Services\DefaultBallotCreationStrategy;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
+use Polis\Plugin\Voting\Services\RecalculateItemRankings;
 use Polis\Plugin\Voting\Support\VotingStatistics;
 
 /**
@@ -45,6 +47,10 @@ final class VotingPluginServiceProvider extends ServiceProvider
 
         if (! $this->app->bound(BallotCreationStrategy::class)) {
             $this->app->bind(BallotCreationStrategy::class, DefaultBallotCreationStrategy::class);
+        }
+
+        if (! $this->app->bound(RankingRecalculator::class)) {
+            $this->app->bind(RankingRecalculator::class, RecalculateItemRankings::class);
         }
     }
 

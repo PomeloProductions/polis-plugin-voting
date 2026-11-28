@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Polis\Plugin\Voting;
 
 use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
+use Polis\Plugin\Voting\Contracts\RankingRecalculator;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Services\DefaultBallotCreationStrategy;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
+use Polis\Plugin\Voting\Services\RecalculateItemRankings;
 use Polis\Plugin\Voting\Support\VotingStatistics;
 use Polis\Plugins\PluginContract;
 use Polis\Plugins\PluginManager;
@@ -90,6 +92,12 @@ final class VotingPlugin implements PluginContract
                 BallotCreationStrategy::class => [
                     \App\Services\Voting\DefaultBallotCreationStrategy::class,
                     DefaultBallotCreationStrategy::class,
+                ],
+                // Recompute-from-ballots service (drop-while-out etc.): a consumer
+                // may override it (App\...), else the package implementation.
+                RankingRecalculator::class => [
+                    \App\Services\Voting\RecalculateItemRankings::class,
+                    RecalculateItemRankings::class,
                 ],
             ])
             ->migrations(dirname(__DIR__).'/database/migrations')
