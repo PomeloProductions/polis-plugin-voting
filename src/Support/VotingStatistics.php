@@ -5,16 +5,20 @@ declare(strict_types=1);
 namespace Polis\Plugin\Voting\Support;
 
 use Polis\Plugin\Voting\Models\Ballot;
+use Polis\Plugin\Voting\VotingPlugin;
+use Polis\Plugin\Voting\VotingPluginServiceProvider;
+use Polis\Plugins\PluginRegistrar;
+use Polis\Services\Statistic\MultiDimensionalAggregationService;
 
 /**
  * Declares the plugin's voting tallies as polis-laravel multi-dimensional
  * Statistic specs (Phase 4).
  *
- * The specs are handed to {@see \Polis\Plugins\PluginRegistrar::statistics()} in
- * {@see \Polis\Plugin\Voting\VotingPlugin::register()} and seeded (idempotently)
+ * The specs are handed to {@see PluginRegistrar::statistics()} in
+ * {@see VotingPlugin::register()} and seeded (idempotently)
  * into the host app's `statistics` table by the plugin manager. Computation then
  * runs through the generic GROUP BY engine
- * ({@see \Polis\Services\Statistic\MultiDimensionalAggregationService}) rather
+ * ({@see MultiDimensionalAggregationService}) rather
  * than the bespoke `item_rankings` columns — those remain as a fast per-item
  * cache; these Statistics are the generic, consumer-dimensionable source.
  *
@@ -43,7 +47,7 @@ final class VotingStatistics
 {
     /**
      * Morph alias for the statistic base table (`ballot_items`). Registered in
-     * the morph map by {@see \Polis\Plugin\Voting\VotingPluginServiceProvider}
+     * the morph map by {@see VotingPluginServiceProvider}
      * so the engine can resolve the base table from the spec's `model` key.
      */
     public const MODEL_ALIAS = 'voting_ballot_item';
