@@ -31,6 +31,7 @@ class HeadToHeadVotingService implements VotingEngineContract
 {
     public function __construct(
         private readonly GroupProgressCalculator $progress = new GroupProgressCalculator,
+        private readonly RankMaintainer $rankMaintainer = new RankMaintainer,
     ) {}
 
     public function startSession(
@@ -200,9 +201,14 @@ class HeadToHeadVotingService implements VotingEngineContract
             ->where('owner_type', $ownerType)
             ->where('owner_id', $ownerId)
             ->where('voting_type', $votingType)
+            // Read the PERSISTED placement (best-first). Rows whose rank has not
+            // been computed yet (legacy data pre-backfill) sort last, falling back
+            // to the live ordering key so the response is still sensibly ordered.
+            ->orderByRaw('global_rank is null')
+            ->orderBy('global_rank')
             ->orderByDesc('aggregate_score')
-            ->orderByDesc('wins')
-            ->orderBy('id')
+            ->orderByDesc('total_comparisons')
+            ->orderBy('votable_id')
             ->get()
             ->all();
 
@@ -383,7 +389,7 @@ class HeadToHeadVotingService implements VotingEngineContract
 
     private function ensureRanking(VotingSession $session, VotableItem $item): ItemRanking
     {
-        return ItemRanking::query()->firstOrCreate(
+        $ranking = ItemRanking::query()->firstOrCreate(
             [
                 'owner_type' => $session->owner_type,
                 'owner_id' => $session->owner_id,
@@ -398,6 +404,15 @@ class HeadToHeadVotingService implements VotingEngineContract
                 'aggregate_score' => 0,
             ],
         );
+
+        // A brand-new row (score 0) is slotted into its correct ordinal so the
+        // scope stays a consistent dense 1..N as candidates are seeded, keeping
+        // the per-vote move a pure band shift (never a full re-sort).
+        if ($ranking->wasRecentlyCreated) {
+            $this->rankMaintainer->insertOnCreate($ranking);
+        }
+
+        return $ranking;
     }
 
     private function applyRankingUpdate(VotingSession $session, VotableItem $item, bool $won): void
@@ -415,6 +430,11 @@ class HeadToHeadVotingService implements VotingEngineContract
         $ranking->total_comparisons++;
         $ranking->aggregate_score = AggregateScoreCalculator::score($ranking->wins, $ranking->total_comparisons);
         $ranking->save();
+
+        // The item's score just changed, so its placement may too: shift it
+        // incrementally to its new ordinal (and renumber only the band it crossed)
+        // in both the global and per-list scopes.
+        $this->rankMaintainer->applyMove($ranking);
     }
 
     private function clearEphemeralRankings(string $ownerType, int $ownerId, string $votingType): void

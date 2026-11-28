@@ -49,6 +49,19 @@ return [
         'focus_rotation_wins' => 5,
     ],
 
+    // Incremental ranking maintenance. Item placement is persisted on
+    // item_rankings (global_rank + list_rank) and shifted incrementally per vote;
+    // the reconciliation job full-recomputes an owner's ranks to repair any drift.
+    'rankings' => [
+        // The dedicated queue the reconciliation job runs on, so a batch of
+        // recomputes never blocks the latency-sensitive default queue.
+        'reconcile_queue' => 'voting-rankings',
+        // Debounce delay (seconds) before a dispatched reconciliation runs. Paired
+        // with the job's per-(owner, voting_type) uniqueness, a burst of votes
+        // collapses into a single recompute.
+        'reconcile_delay' => 5,
+    ],
+
     // Placement-confidence thresholds (ranking-level completeness signal).
     'confidence' => [
         'stability_change_threshold' => PlacementConfidenceCalculator::STABILITY_CHANGE_THRESHOLD,

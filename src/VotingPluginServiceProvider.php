@@ -6,6 +6,7 @@ namespace Polis\Plugin\Voting;
 
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\ServiceProvider;
+use Polis\Plugin\Voting\Console\BackfillItemRanksCommand;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
@@ -55,6 +56,10 @@ final class VotingPluginServiceProvider extends ServiceProvider
             $this->publishes([
                 $this->configPath() => $this->app->configPath('plugin/voting.php'),
             ], 'polis-plugin-voting-config');
+
+            $this->commands([
+                BackfillItemRanksCommand::class,
+            ]);
         }
     }
 
