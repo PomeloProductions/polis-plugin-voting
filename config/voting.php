@@ -25,6 +25,21 @@ return [
     // own tables and avoid a collision.
     'table_prefix' => '',
 
+    // Statistic-engine integration (Phase 4). The plugin declares its voting
+    // tallies as polis-laravel Statistics via PluginRegistrar::statistics(), so
+    // they are computed by the generic statistic engine (and become
+    // consumer-dimensionable) instead of living only in the item_rankings cache.
+    'statistics' => [
+        // The morph alias of the session OWNER entity. The three voting
+        // statistics are keyed (target) on voting_sessions.owner_id, and the
+        // engine's primary-target binding carries a LITERAL morph alias (it has
+        // no per-row type_column for the target), so a consumer whose voting
+        // sessions are owned by something other than a `user` sets the alias of
+        // that entity here. Read when the specs are built, so a value set in the
+        // consumer's own config file is honoured.
+        'owner_type' => 'user',
+    ],
+
     // Smart pair-selection weighting knobs. Defaults mirror the engine the
     // plugin was extracted from; see ScoreProximityWeighting for the math.
     'selection' => [

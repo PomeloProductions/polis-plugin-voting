@@ -6,6 +6,7 @@ namespace Polis\Plugin\Voting;
 
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
+use Polis\Plugin\Voting\Support\VotingStatistics;
 use Polis\Plugins\PluginContract;
 use Polis\Plugins\PluginManager;
 use Polis\Plugins\PluginRegistrar;
@@ -65,6 +66,7 @@ final class VotingPlugin implements PluginContract
             'migrations',
             'bindings',
             'config',
+            'statistics',
             'system:list_ranking',
             'system:cross_list',
             'system:decision_helper',
@@ -86,6 +88,10 @@ final class VotingPlugin implements PluginContract
                 'prefix' => 'voting',
                 'middleware' => 'api-v1',
             ])
-            ->config('defaults', require dirname(__DIR__).'/config/voting.php');
+            ->config('defaults', require dirname(__DIR__).'/config/voting.php')
+            // Phase 4: declare the voting tallies as polis-laravel Statistics so
+            // the statistic engine computes them (generic + consumer-dimensionable).
+            // The item_rankings columns remain as a fast per-item cache.
+            ->statistics(VotingStatistics::specs());
     }
 }
