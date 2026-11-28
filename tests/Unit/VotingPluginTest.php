@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Polis\Plugin\Voting\Tests\Unit;
 
+use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
+use Polis\Plugin\Voting\Services\DefaultBallotCreationStrategy;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Tests\TestCase;
 use Polis\Plugin\Voting\VotingPlugin;
@@ -54,6 +56,14 @@ final class VotingPluginTest extends TestCase
         $bindings = $registrar->getBindings();
         $this->assertArrayHasKey(VotingEngineContract::class, $bindings);
         $this->assertSame(HeadToHeadVotingService::class, $bindings[VotingEngineContract::class][1]);
+
+        // Ballot creation strategy binding declared (override-aware pair, package
+        // default as the fallback).
+        $this->assertArrayHasKey(BallotCreationStrategy::class, $bindings);
+        $this->assertSame(
+            DefaultBallotCreationStrategy::class,
+            $bindings[BallotCreationStrategy::class][1],
+        );
 
         // Namespaced default config declared.
         $this->assertArrayHasKey('defaults', $registrar->getConfig());

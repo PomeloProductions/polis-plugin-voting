@@ -10,8 +10,8 @@ use Polis\Plugin\Voting\Models\VotingSession;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
 
 /**
- * POST /voting/sessions — start a session. REQUIRED system + voting_type +
- * at least two items.
+ * POST /voting/sessions — start a session. REQUIRED voting_type + at least two
+ * items. `system` is an OPTIONAL consumer-defined metadata label.
  */
 final class VotingSessionStartTest extends ApplicationTestCase
 {
@@ -47,24 +47,30 @@ final class VotingSessionStartTest extends ApplicationTestCase
         $this->assertDatabaseHas((new VotingSession)->getTable(), ['system' => 'list_ranking', 'voting_type' => 'my_list']);
     }
 
-    public function test_system_is_required(): void
+    public function test_system_is_optional(): void
     {
         $payload = $this->validPayload();
         unset($payload['system']);
 
-        $this->postJson('voting/sessions', $payload)
-            ->assertStatus(422)
-            ->assertJsonValidationErrors('system');
+        $response = $this->postJson('voting/sessions', $payload);
+
+        $response->assertCreated();
+        // A session starts fine with no `system`; it stores null.
+        $this->assertDatabaseHas((new VotingSession)->getTable(), [
+            'voting_type' => 'my_list',
+            'system' => null,
+        ]);
     }
 
-    public function test_system_must_be_a_known_value(): void
+    public function test_system_accepts_any_consumer_label(): void
     {
         $payload = $this->validPayload();
-        $payload['system'] = 'not_a_real_system';
+        // `system` is a free-form metadata label now — any string is accepted
+        // and stored verbatim (the engine never branches on it).
+        $payload['system'] = 'my_custom_tab';
 
-        $this->postJson('voting/sessions', $payload)
-            ->assertStatus(422)
-            ->assertJsonValidationErrors('system');
+        $this->postJson('voting/sessions', $payload)->assertCreated();
+        $this->assertDatabaseHas((new VotingSession)->getTable(), ['system' => 'my_custom_tab']);
     }
 
     public function test_voting_type_is_required(): void

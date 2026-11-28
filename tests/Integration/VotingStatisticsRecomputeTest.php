@@ -10,7 +10,6 @@ use App\Models\Statistic\TargetStatistic;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Polis\Contracts\Repositories\Statistic\TargetStatisticRepositoryContract;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
@@ -77,7 +76,7 @@ final class VotingStatisticsRecomputeTest extends ApplicationTestCase
         [$a, $b, $c, $d, $e] = $this->candidates(5);
 
         $session = $this->engine->startSession(
-            'user', $owner->id, VotingSystem::LIST_RANKING, 'picks', [$a, $b, $c, $d, $e],
+            'user', $owner->id, 'picks', [$a, $b, $c, $d, $e],
         );
 
         // Decided binary ballots (also update the item_rankings cache).

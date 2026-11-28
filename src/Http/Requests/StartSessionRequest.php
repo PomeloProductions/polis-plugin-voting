@@ -5,13 +5,12 @@ declare(strict_types=1);
 namespace Polis\Plugin\Voting\Http\Requests;
 
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 
 /**
- * Validates a start-session request. `system` and `voting_type` are REQUIRED —
- * never defaulted — per the voting plugin's design: nothing may silently pick a
- * system or category for the caller.
+ * Validates a start-session request. `voting_type` is REQUIRED — never defaulted.
+ * `system` is an OPTIONAL consumer-defined metadata label (free-form): the engine
+ * never branches on it, so there is no fixed set of valid values. Behavior is
+ * driven by the `ephemeral` / `allow_same_list` options instead.
  */
 class StartSessionRequest extends FormRequest
 {
@@ -26,7 +25,7 @@ class StartSessionRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'system' => ['required', 'string', Rule::in(VotingSystem::values())],
+            'system' => ['sometimes', 'nullable', 'string', 'max:32'],
             'voting_type' => ['required', 'string', 'max:50'],
 
             'items' => ['required', 'array', 'min:2'],
@@ -35,6 +34,8 @@ class StartSessionRequest extends FormRequest
             'items.*.list_id' => ['nullable', 'integer'],
 
             'options' => ['sometimes', 'array'],
+            'options.ephemeral' => ['sometimes', 'boolean'],
+            'options.allow_same_list' => ['sometimes', 'boolean'],
             'options.subset_only' => ['sometimes', 'boolean'],
             'options.is_comprehensive' => ['sometimes', 'boolean'],
             'options.is_revote' => ['sometimes', 'boolean'],

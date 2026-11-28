@@ -6,7 +6,6 @@ namespace Polis\Plugin\Voting\Tests\Feature;
 
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
@@ -36,7 +35,7 @@ final class VotingSessionSkipTest extends ApplicationTestCase
         $this->b = new VotableItem(Candidate::class, $cb->id);
 
         $this->sessionId = (new HeadToHeadVotingService)
-            ->startSession('user', 1, VotingSystem::LIST_RANKING, 'my_list', [$this->a, $this->b])->id;
+            ->startSession('user', 1, 'my_list', [$this->a, $this->b])->id;
     }
 
     /**

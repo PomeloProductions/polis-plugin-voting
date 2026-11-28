@@ -6,7 +6,6 @@ namespace Polis\Plugin\Voting\Tests\Feature;
 
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\ItemRanking;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
@@ -36,7 +35,7 @@ final class VotingSessionVoteTest extends ApplicationTestCase
         $this->b = new VotableItem(Candidate::class, $cb->id);
 
         $session = (new HeadToHeadVotingService)->startSession(
-            'user', 1, VotingSystem::LIST_RANKING, 'my_list', [$this->a, $this->b],
+            'user', 1, 'my_list', [$this->a, $this->b],
         );
         $this->sessionId = $session->id;
     }

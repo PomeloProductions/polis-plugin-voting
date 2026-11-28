@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Polis\Plugin\Voting;
 
+use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
+use Polis\Plugin\Voting\Services\DefaultBallotCreationStrategy;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotingStatistics;
 use Polis\Plugins\PluginContract;
@@ -81,6 +83,13 @@ final class VotingPlugin implements PluginContract
                 VotingEngineContract::class => [
                     \App\Services\Voting\HeadToHeadVotingService::class,
                     HeadToHeadVotingService::class,
+                ],
+                // Ballot creation is the consumer's seam: a consumer binds its
+                // own candidate-pool/eligibility/arity strategy (App\...), else
+                // the package default preserves today's smart selection.
+                BallotCreationStrategy::class => [
+                    \App\Services\Voting\DefaultBallotCreationStrategy::class,
+                    DefaultBallotCreationStrategy::class,
                 ],
             ])
             ->migrations(dirname(__DIR__).'/database/migrations')

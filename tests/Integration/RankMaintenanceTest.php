@@ -6,7 +6,6 @@ namespace Polis\Plugin\Voting\Tests\Integration;
 
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 use Polis\Plugin\Voting\Jobs\ReconcileItemRankingsJob;
 use Polis\Plugin\Voting\Models\ItemRanking;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
@@ -148,7 +147,7 @@ final class RankMaintenanceTest extends ApplicationTestCase
             $c = Candidate::create(['title' => "C{$i}"]);
             $items[$i] = new VotableItem(Candidate::class, $c->id);
         }
-        $session = $engine->startSession('user', 1, VotingSystem::LIST_RANKING, 'my_list', array_values($items));
+        $session = $engine->startSession('user', 1, 'my_list', array_values($items));
 
         // Establish a spread of scores.
         $engine->recordVote($session, $items[1], $items[2]);

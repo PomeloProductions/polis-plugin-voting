@@ -8,19 +8,22 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 use Polis\Plugin\Voting\Support\VotingTables;
 
 /**
  * A single voting pass for one owner. Entity-agnostic.
  *
- * `system` (the engine system) and `voting_type` (the consumer category) are
- * both required at creation and never defaulted.
+ * `voting_type` (the consumer category) is required at creation. `system` is an
+ * OPTIONAL consumer-defined metadata label (the engine never branches on it);
+ * the engine's only behavioral switches are the plain flags `is_ephemeral`
+ * (don't persist rankings) and `allow_same_list` (read by the ballot strategy).
  *
  * @property int $id
  * @property int $owner_id
  * @property string $owner_type
- * @property string $system
+ * @property string|null $system
+ * @property bool|null $is_ephemeral
+ * @property bool|null $allow_same_list
  * @property string $voting_type
  * @property string $status
  * @property int|null $focus_votable_id
@@ -64,6 +67,8 @@ class VotingSession extends Model
     protected $guarded = ['id'];
 
     protected $casts = [
+        'is_ephemeral' => 'boolean',
+        'allow_same_list' => 'boolean',
         'subset_only' => 'boolean',
         'is_comprehensive' => 'boolean',
         'is_revote' => 'boolean',
@@ -87,11 +92,6 @@ class VotingSession extends Model
     public function getTable(): string
     {
         return VotingTables::sessions();
-    }
-
-    public function systemEnum(): VotingSystem
-    {
-        return VotingSystem::from($this->system);
     }
 
     public function isActive(): bool

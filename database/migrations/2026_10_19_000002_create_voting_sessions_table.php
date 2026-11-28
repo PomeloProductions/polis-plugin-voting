@@ -10,8 +10,9 @@ use Polis\Plugin\Voting\Support\VotingTables;
 /**
  * A single voting pass. Generalized from HSC `voting_sessions`.
  *
- * REQUIRED selection: `system` (one of the three engine systems) + `voting_type`
- * (consumer category). Neither is ever defaulted silently.
+ * REQUIRED selection: `voting_type` (consumer category). `system` is an OPTIONAL
+ * consumer-defined metadata label — the engine never branches on it; its only
+ * behavioral switches are the plain flags `is_ephemeral` + `allow_same_list`.
  *
  * Domain couplings removed:
  *   - new_release_id -> focus_votable_id/type (the item being placed; nullable
@@ -32,9 +33,17 @@ return new class extends Migration
             $table->unsignedBigInteger('owner_id');
             $table->string('owner_type');
 
-            // REQUIRED engine system + consumer category.
-            $table->string('system', 32);
+            // REQUIRED consumer category + OPTIONAL consumer-defined metadata
+            // label. Engine behavior is driven by the flags below, not `system`.
+            $table->string('system', 32)->nullable();
             $table->string('voting_type', 50);
+
+            // Behavioral switches (replace the old enum-driven special-casing):
+            //  - is_ephemeral:    don't persist rankings beyond the session.
+            //  - allow_same_list: whether the ballot strategy may pair two items
+            //                     from the same list (defaults to allow).
+            $table->boolean('is_ephemeral')->nullable();
+            $table->boolean('allow_same_list')->nullable();
 
             // Lifecycle.
             $table->enum('status', ['active', 'completed', 'cancelled'])->default('active');
@@ -73,7 +82,7 @@ return new class extends Migration
             $table->json('group_stability')->nullable();
             $table->json('score_changes')->nullable();
 
-            // DECISION_HELPER "find the best" tournament state.
+            // "Find the best" king-of-the-hill tournament state.
             $table->boolean('is_find_the_best')->default(false);
             $table->unsignedBigInteger('champion_votable_id')->nullable();
             $table->string('champion_votable_type')->nullable();

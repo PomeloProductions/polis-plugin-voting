@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Polis\Plugin\Voting\Services;
 
+use App\Models\Statistic\Statistic;
 use Illuminate\Database\Eloquent\Model;
 use Polis\Plugin\Voting\Support\VotingStatistics;
 use Polis\Services\Statistic\DerivedStatisticService;
@@ -45,6 +46,7 @@ final class VotingStatisticsRecalculator
         $model = $this->statisticModel();
 
         foreach ([VotingStatistics::STAT_COMPLETED, VotingStatistics::STAT_SCORE] as $name) {
+            /** @var Statistic|null $statistic */
             $statistic = $model::query()->where('name', $name)->first();
 
             if ($statistic instanceof Model) {
@@ -52,6 +54,7 @@ final class VotingStatisticsRecalculator
             }
         }
 
+        /** @var Statistic|null $winRate */
         $winRate = $model::query()->where('name', VotingStatistics::STAT_WIN_RATE)->first();
 
         if ($winRate instanceof Model) {

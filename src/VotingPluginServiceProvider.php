@@ -7,8 +7,10 @@ namespace Polis\Plugin\Voting;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\ServiceProvider;
 use Polis\Plugin\Voting\Console\BackfillItemRanksCommand;
+use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Models\BallotItem;
+use Polis\Plugin\Voting\Services\DefaultBallotCreationStrategy;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotingStatistics;
 
@@ -34,11 +36,15 @@ final class VotingPluginServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom($this->configPath(), 'plugin.voting.defaults');
 
-        // Fallback binding. The plugin's register() installs an
-        // override-aware binding (consumer App\... wins); this ensures the
-        // contract always resolves even without the plugin enabled.
+        // Fallback bindings. The plugin's register() installs override-aware
+        // bindings (consumer App\... wins); these ensure the contracts always
+        // resolve even without the plugin enabled.
         if (! $this->app->bound(VotingEngineContract::class)) {
             $this->app->bind(VotingEngineContract::class, HeadToHeadVotingService::class);
+        }
+
+        if (! $this->app->bound(BallotCreationStrategy::class)) {
+            $this->app->bind(BallotCreationStrategy::class, DefaultBallotCreationStrategy::class);
         }
     }
 

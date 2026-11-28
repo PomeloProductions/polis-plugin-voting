@@ -8,7 +8,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 use Polis\Plugin\Voting\Http\Requests\SkipRequest;
 use Polis\Plugin\Voting\Http\Requests\StartSessionRequest;
 use Polis\Plugin\Voting\Http\Requests\VoteRequest;
@@ -34,7 +33,6 @@ class VotingSessionController extends Controller
     {
         [$ownerType, $ownerId] = $this->resolveOwner($request);
 
-        $system = VotingSystem::from($request->string('system')->toString());
         $votingType = $request->string('voting_type')->toString();
 
         $items = array_map(
@@ -44,7 +42,13 @@ class VotingSessionController extends Controller
 
         $options = $this->parseOptions($request->array('options'));
 
-        $session = $this->engine->startSession($ownerType, $ownerId, $system, $votingType, $items, $options);
+        // `system` is an optional consumer-defined metadata label carried through
+        // as an option; the engine stores but never branches on it.
+        if ($request->filled('system')) {
+            $options['system'] = $request->string('system')->toString();
+        }
+
+        $session = $this->engine->startSession($ownerType, $ownerId, $votingType, $items, $options);
         $next = $this->engine->nextComparison($session);
 
         return response()->json([

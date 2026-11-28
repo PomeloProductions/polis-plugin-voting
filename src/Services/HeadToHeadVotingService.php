@@ -6,8 +6,8 @@ namespace Polis\Plugin\Voting\Services;
 
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Carbon;
+use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
-use Polis\Plugin\Voting\Enums\VotingSystem;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
@@ -17,27 +17,30 @@ use Polis\Plugin\Voting\Support\VotableItem;
 /**
  * Entity-agnostic head-to-head (pairwise) voting engine.
  *
- * ONE mechanism, THREE systems (see {@see VotingSystem}). The engine persists
- * comparisons + per-owner rankings and selects the next pair with the smart
- * weighting in {@see ScoreProximityWeighting}. It knows nothing about the domain
- * of the items it ranks — every item is a polymorphic {@see VotableItem}.
+ * The engine persists comparisons + per-owner rankings and advances session
+ * state. It knows nothing about the domain of the items it ranks — every item is
+ * a polymorphic {@see VotableItem} — and nothing about which pairs to show:
+ * ballot creation is delegated to a bound {@see BallotCreationStrategy} (the
+ * consumer's seam). The engine's only two per-session behavioral switches are
+ * plain session flags: `ephemeral` (don't persist rankings) and
+ * `allow_same_list` (read by the strategy).
  *
- * This is the generalized distillation of HighScoresCenter's voting engine: the
- * single-list placement flow (LIST_RANKING), the cross-list top-N flow
- * (CROSS_LIST, same-list pairs forbidden) and the ephemeral decision flow
- * (DECISION_HELPER, incl. the "find the best" king-of-the-hill tournament).
+ * This is the generalized distillation of HighScoresCenter's voting engine; the
+ * consumer composes its own "systems" (single-list placement, cross-list top-N,
+ * ephemeral decision helper incl. the "find the best" tournament) out of those
+ * flags plus a strategy.
  */
 class HeadToHeadVotingService implements VotingEngineContract
 {
     public function __construct(
         private readonly GroupProgressCalculator $progress = new GroupProgressCalculator,
         private readonly RankMaintainer $rankMaintainer = new RankMaintainer,
+        private readonly BallotCreationStrategy $ballotStrategy = new DefaultBallotCreationStrategy,
     ) {}
 
     public function startSession(
         string $ownerType,
         int $ownerId,
-        VotingSystem $system,
         string $votingType,
         array $items,
         array $options = []
@@ -46,17 +49,22 @@ class HeadToHeadVotingService implements VotingEngineContract
 
         $focus = $options['focus'] ?? null;
         $isRevote = (bool) ($options['is_revote'] ?? false);
+        $isEphemeral = (bool) ($options['ephemeral'] ?? false);
 
-        // Ephemeral systems start clean each session: clear any prior ephemeral
-        // rankings for this owner + voting_type.
-        if (! $system->isPersistent()) {
+        // Ephemeral sessions start clean: clear any prior ephemeral rankings for
+        // this owner + voting_type.
+        if ($isEphemeral) {
             $this->clearEphemeralRankings($ownerType, $ownerId, $votingType);
         }
 
         $session = new VotingSession;
         $session->owner_type = $ownerType;
         $session->owner_id = $ownerId;
-        $session->system = $system->value;
+        // `system` is an optional consumer-defined metadata label (e.g. a tab
+        // name); the engine never branches on it.
+        $session->system = isset($options['system']) ? (string) $options['system'] : null;
+        $session->is_ephemeral = $isEphemeral;
+        $session->allow_same_list = (bool) ($options['allow_same_list'] ?? true);
         $session->voting_type = $votingType;
         $session->status = VotingSession::STATUS_ACTIVE;
         $session->subset_only = (bool) ($options['subset_only'] ?? false);
@@ -91,9 +99,9 @@ class HeadToHeadVotingService implements VotingEngineContract
         $session->group_placements = $placements;
         $session->save();
 
-        // Persistent systems ensure a ranking row exists for every candidate so
+        // Persistent sessions ensure a ranking row exists for every candidate so
         // tallies have somewhere to land.
-        if ($system->isPersistent()) {
+        if (! $isEphemeral) {
             foreach ($items as $item) {
                 $this->ensureRanking($session, $item);
             }
@@ -104,35 +112,9 @@ class HeadToHeadVotingService implements VotingEngineContract
 
     public function nextComparison(VotingSession $session): ?array
     {
-        if (! $session->isActive()) {
-            return null;
-        }
-
-        $pool = $this->pool($session);
-        if (count($pool) < 2) {
-            return null;
-        }
-
-        $system = $session->systemEnum();
-
-        if ($session->is_find_the_best) {
-            return $this->nextFindTheBestPair($session, $pool);
-        }
-
-        $compared = $this->comparedHandles($session);
-
-        // Build the candidate list respecting the focus item (if any) and the
-        // system's same-list rule.
-        $focus = $this->focusItem($session, $pool);
-
-        if ($focus !== null) {
-            $opponent = $this->selectOpponent($session, $focus, $pool, $compared, $system);
-
-            return $opponent !== null ? [$focus, $opponent] : null;
-        }
-
-        // No fixed focus: pick the first uncompared eligible pair by weighting.
-        return $this->selectAnyPair($session, $pool, $compared, $system);
+        // Ballot creation is the consumer's seam: delegate entirely to the bound
+        // strategy (candidate pool, eligibility, arity, tournament progression).
+        return $this->ballotStrategy->nextBallot($session);
     }
 
     public function recordVote(
@@ -158,7 +140,7 @@ class HeadToHeadVotingService implements VotingEngineContract
             $this->applyFindTheBest($session, $winner, $loser);
         }
 
-        if ($session->systemEnum()->isPersistent()) {
+        if ($this->persistsRankings($session)) {
             $this->applyRankingUpdate($session, $winner, won: true);
             $this->applyRankingUpdate($session, $loser, won: false);
         }
@@ -182,8 +164,8 @@ class HeadToHeadVotingService implements VotingEngineContract
         $session->status = VotingSession::STATUS_COMPLETED;
         $session->save();
 
-        // Persistent systems lock the focus item's placement on completion.
-        if ($session->systemEnum()->isPersistent() && $session->focus_votable_id !== null) {
+        // Persistent sessions lock the focus item's placement on completion.
+        if ($this->persistsRankings($session) && $session->focus_votable_id !== null) {
             ItemRanking::query()
                 ->where('owner_type', $session->owner_type)
                 ->where('owner_id', $session->owner_id)
@@ -244,119 +226,8 @@ class HeadToHeadVotingService implements VotingEngineContract
     }
 
     // -----------------------------------------------------------------
-    // Selection internals
+    // Find-the-best tournament persistence
     // -----------------------------------------------------------------
-
-    /**
-     * @param  array<int, VotableItem>  $pool
-     * @param  array<string, true>  $compared
-     * @return array{0: VotableItem, 1: VotableItem}|null
-     */
-    private function selectAnyPair(VotingSession $session, array $pool, array $compared, VotingSystem $system): ?array
-    {
-        $scores = $this->scoresByHandle($session);
-
-        foreach ($pool as $i => $focus) {
-            $opponent = $this->selectOpponent($session, $focus, $pool, $compared, $system, $scores);
-            if ($opponent !== null) {
-                return [$focus, $opponent];
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Pick the best opponent for a focus item: eligible, uncompared, weighted by
-     * score proximity + low-comparison boost + pair freshness.
-     *
-     * @param  array<int, VotableItem>  $pool
-     * @param  array<string, true>  $compared
-     * @param  array<string, float>|null  $scores
-     */
-    private function selectOpponent(
-        VotingSession $session,
-        VotableItem $focus,
-        array $pool,
-        array $compared,
-        VotingSystem $system,
-        ?array $scores = null
-    ): ?VotableItem {
-        $scores ??= $this->scoresByHandle($session);
-        $counts = $this->comparisonCountsByHandle($session);
-
-        $focusScore = $scores[$focus->handle()] ?? 0.0;
-        $minComparisons = $counts === [] ? 0 : (int) min($counts);
-        $maxComparisons = $counts === [] ? 0 : (int) max($counts);
-
-        $weights = [];
-        $candidates = [];
-
-        foreach ($pool as $candidate) {
-            if ($candidate->equals($focus)) {
-                continue;
-            }
-            // CROSS_LIST forbids same-list pairs.
-            if (! $system->allowsSameListComparisons()
-                && $candidate->listId !== null
-                && $focus->listId !== null
-                && $candidate->listId === $focus->listId) {
-                continue;
-            }
-            $pairKey = $this->pairKey($focus, $candidate);
-            if (isset($compared[$pairKey])) {
-                continue;
-            }
-
-            $candidateScore = $scores[$candidate->handle()] ?? 0.0;
-            $candidateComparisons = $counts[$candidate->handle()] ?? 0;
-
-            $weight = ScoreProximityWeighting::proximityWeight($focusScore, $candidateScore)
-                * ScoreProximityWeighting::lowComparisonBoost($candidateComparisons, $minComparisons, $maxComparisons)
-                * ScoreProximityWeighting::pairFreshnessWeight(
-                    ($counts[$focus->handle()] ?? 0) + $candidateComparisons
-                );
-
-            $idx = count($candidates);
-            $candidates[$idx] = $candidate;
-            $weights[$idx] = $weight;
-        }
-
-        if ($candidates === []) {
-            return null;
-        }
-
-        $total = array_sum($weights);
-        // Deterministic midpoint draw keeps selection reproducible/testable while
-        // still honouring the weights (highest-weighted bucket wins the midpoint).
-        $pick = ScoreProximityWeighting::pickByCumulativeWeight($weights, $total / 2);
-
-        return $pick === null ? null : $candidates[$pick];
-    }
-
-    /**
-     * @param  array<int, VotableItem>  $pool
-     * @return array{0: VotableItem, 1: VotableItem}|null
-     */
-    private function nextFindTheBestPair(VotingSession $session, array $pool): ?array
-    {
-        if ($session->champion_votable_id === null) {
-            return null;
-        }
-        $champion = new VotableItem((string) $session->champion_votable_type, (int) $session->champion_votable_id);
-
-        $compared = $this->comparedHandles($session);
-        foreach ($pool as $candidate) {
-            if ($candidate->equals($champion)) {
-                continue;
-            }
-            if (! isset($compared[$this->pairKey($champion, $candidate)])) {
-                return [$champion, $candidate];
-            }
-        }
-
-        return null;
-    }
 
     private function applyFindTheBest(VotingSession $session, VotableItem $winner, VotableItem $loser): void
     {
@@ -451,6 +322,16 @@ class HeadToHeadVotingService implements VotingEngineContract
     // -----------------------------------------------------------------
 
     /**
+     * Whether this session persists rankings beyond the session. Ephemeral
+     * sessions (a plain nullable flag, defaulting to persistent) write nothing to
+     * `item_rankings`.
+     */
+    private function persistsRankings(VotingSession $session): bool
+    {
+        return ! (bool) $session->is_ephemeral;
+    }
+
+    /**
      * @return array<int, VotableItem>
      */
     private function pool(VotingSession $session): array
@@ -458,87 +339,6 @@ class HeadToHeadVotingService implements VotingEngineContract
         $pool = $session->group_placements['pool'] ?? [];
 
         return array_map(static fn (array $i): VotableItem => VotableItem::fromArray($i), $pool);
-    }
-
-    private function focusItem(VotingSession $session, array $pool): ?VotableItem
-    {
-        if ($session->focus_votable_id === null) {
-            return null;
-        }
-        $focus = new VotableItem((string) $session->focus_votable_type, (int) $session->focus_votable_id);
-        foreach ($pool as $item) {
-            if ($item->equals($focus)) {
-                return $item;
-            }
-        }
-
-        return $focus;
-    }
-
-    /**
-     * The set of already-decided/skipped ballot keys in this session, keyed by
-     * `pair_key`. Soft-deleted (undone) ballots are excluded, so an undone set is
-     * free to be offered again.
-     *
-     * @return array<string, true>
-     */
-    private function comparedHandles(VotingSession $session): array
-    {
-        $rows = $this->ballotQuery($session)->get(['pair_key']);
-        $compared = [];
-        foreach ($rows as $row) {
-            if ($row->pair_key !== null) {
-                $compared[$row->pair_key] = true;
-            }
-        }
-
-        return $compared;
-    }
-
-    /**
-     * @return array<string, float>
-     */
-    private function scoresByHandle(VotingSession $session): array
-    {
-        $rows = ItemRanking::query()
-            ->where('owner_type', $session->owner_type)
-            ->where('owner_id', $session->owner_id)
-            ->where('voting_type', $session->voting_type)
-            ->get(['votable_type', 'votable_id', 'aggregate_score']);
-
-        $scores = [];
-        foreach ($rows as $row) {
-            $scores[$row->votable_type.'#'.$row->votable_id] = (float) $row->aggregate_score;
-        }
-
-        return $scores;
-    }
-
-    /**
-     * @return array<string, int>
-     */
-    private function comparisonCountsByHandle(VotingSession $session): array
-    {
-        $rows = ItemRanking::query()
-            ->where('owner_type', $session->owner_type)
-            ->where('owner_id', $session->owner_id)
-            ->where('voting_type', $session->voting_type)
-            ->get(['votable_type', 'votable_id', 'total_comparisons']);
-
-        $counts = [];
-        foreach ($rows as $row) {
-            $counts[$row->votable_type.'#'.$row->votable_id] = (int) $row->total_comparisons;
-        }
-
-        return $counts;
-    }
-
-    /**
-     * Live (non-undone) ballots for this session.
-     */
-    private function ballotQuery(VotingSession $session)
-    {
-        return Ballot::query()->where('voting_session_id', $session->id);
     }
 
     /**
