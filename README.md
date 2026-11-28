@@ -67,9 +67,16 @@ already owns a `voting_sessions` table.
   polymorphic `owner` + optional `focus_votable` + `list_id`, the modifiers, the
   smart-selection state, the group/list-pass progression JSON, and the
   find-the-best tournament state.
-- **`voting_comparisons`** — one recorded comparison: a **normalised**
-  polymorphic pair (`item_a` ≤ `item_b` by handle), the polymorphic `winner`,
-  `skipped`, `first_shown` (for undo), soft-deleted on revote.
+- **`ballots`** — one recorded decision over a **set** of votables: `status`
+  (`pending` / `decided` / `skipped`), `is_auto_resolved`, `group`, the
+  normalised `pair_key` (the order-independent dedup handle for the set, used for
+  the fast "already compared" lookup), `first_shown_votable_*` (for undo),
+  soft-deleted on revote. Head-to-head is the 2-item case; ranked-choice is the
+  N-item case.
+- **`ballot_items`** — one votable within a ballot carrying its `score` (**the
+  vote** — winner `1`, loser `0` for head-to-head; a positional score per item
+  for ranked-choice), plus `was_first_shown` and `position`. There is no winner
+  column: the winner is simply the highest-scoring item.
 
 Owner is **polymorphic** too (`owner_type` + `owner_id`), so the engine ranks per
 any owner entity — a `User` is just one option.
@@ -129,7 +136,7 @@ The ranking math lives in standalone, dependency-free calculators under
 [`src/Services`](src/Services) — unit-tested in isolation:
 
 - `AggregateScoreCalculator` — win rate + score-change magnitude.
-- `ComparisonPairKey` — canonical order-independent pair key.
+- `ComparisonPairKey` — canonical order-independent `pair_key` for a set of votables.
 - `RankAssigner` — standard competition ranking with ties.
 - `PlacementConfidenceCalculator` — coverage + stability of a ranking.
 - `ScoreProximityWeighting` — the smart pair-selection weights.

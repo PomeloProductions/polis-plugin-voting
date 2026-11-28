@@ -7,9 +7,11 @@ namespace Polis\Plugin\Voting\Tests\Integration;
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Polis\Plugin\Voting\Enums\VotingSystem;
+use Polis\Plugin\Voting\Models\Ballot;
+use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
-use Polis\Plugin\Voting\Models\VotingComparison;
 use Polis\Plugin\Voting\Models\VotingSession;
+use Polis\Plugin\Voting\Services\ComparisonPairKey;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotableItem;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
@@ -72,12 +74,22 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
 
         $this->engine->recordVote($session, $pair[0], $pair[1]);
 
-        // Exactly one comparison row, normalised (item_a handle <= item_b handle).
-        $comparison = VotingComparison::query()->firstOrFail();
-        $this->assertLessThanOrEqual(
-            $comparison->item_b_type.'#'.$comparison->item_b_id,
-            $comparison->item_a_type.'#'.$comparison->item_a_id,
-        );
+        // Exactly one ballot with two scored items (winner = 1, loser = 0).
+        $ballot = Ballot::query()->firstOrFail();
+        $this->assertSame(Ballot::STATUS_DECIDED, $ballot->status);
+        $this->assertSame(2, $ballot->ballotItems()->count());
+
+        $winnerItem = $ballot->winner();
+        $this->assertNotNull($winnerItem);
+        $this->assertSame($pair[0]->id, $winnerItem->votable_id);
+        $this->assertEqualsWithDelta(1.0, (float) $winnerItem->score, 1e-9);
+
+        $loserItem = $ballot->ballotItems()->where('votable_id', $pair[1]->id)->firstOrFail();
+        $this->assertEqualsWithDelta(0.0, (float) $loserItem->score, 1e-9);
+
+        // pair_key is the sorted set of handles (order-independent dedup handle).
+        $expectedKey = collect([$pair[0]->handle(), $pair[1]->handle()])->sort()->implode('|');
+        $this->assertSame($expectedKey, $ballot->pair_key);
 
         $winner = ItemRanking::query()->where('votable_id', $pair[0]->id)->firstOrFail();
         $loser = ItemRanking::query()->where('votable_id', $pair[1]->id)->firstOrFail();
@@ -96,13 +108,14 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
         $session = $this->engine->startSession('user', 1, VotingSystem::LIST_RANKING, 'my_list', $items);
 
         // Vote with items in one order, then (after force-clear) the other — the
-        // stored pair is identical either way.
+        // stored pair_key (the dedup handle) is identical either way.
         $this->engine->recordVote($session, $items[0], $items[1]);
-        $first = VotingComparison::query()->firstOrFail()->only(['item_a_id', 'item_b_id']);
+        $first = Ballot::query()->firstOrFail()->pair_key;
 
-        VotingComparison::query()->forceDelete();
+        BallotItem::query()->forceDelete();
+        Ballot::query()->forceDelete();
         $this->engine->recordVote($session, $items[1], $items[0]);
-        $second = VotingComparison::query()->firstOrFail()->only(['item_a_id', 'item_b_id']);
+        $second = Ballot::query()->firstOrFail()->pair_key;
 
         $this->assertSame($first, $second);
     }
@@ -115,7 +128,10 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
         $this->engine->recordVote($session, $items[0], $items[1]);
         $this->engine->recordVote($session, $items[1], $items[0]);
 
-        $this->assertSame(1, VotingComparison::query()->count());
+        // Revoting the same set replaces the ballot (and its items) rather than
+        // appending a duplicate.
+        $this->assertSame(1, Ballot::query()->count());
+        $this->assertSame(2, BallotItem::query()->count());
     }
 
     public function test_aggregate_score_is_win_rate_over_multiple_votes(): void
@@ -234,8 +250,8 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
 
         // Ephemeral system writes no ranking rows.
         $this->assertSame(0, ItemRanking::query()->where('voting_type', 'what_to_pick')->count());
-        // But the comparison itself is recorded (session state).
-        $this->assertSame(1, VotingComparison::query()->count());
+        // But the ballot itself is recorded (session state).
+        $this->assertSame(1, Ballot::query()->count());
     }
 
     public function test_decision_helper_clears_prior_ephemeral_rankings_on_start(): void
@@ -277,5 +293,133 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
 
         $this->assertSame(VotingSession::STATUS_COMPLETED, $session->status);
         $this->assertGreaterThanOrEqual(2, $session->champion_wins);
+    }
+
+    // ---- Ballot / score model ----------------------------------------
+
+    public function test_vote_records_first_shown_and_rank_positions(): void
+    {
+        $items = $this->candidates(2);
+        $session = $this->engine->startSession('user', 1, VotingSystem::LIST_RANKING, 'my_list', $items);
+
+        // items[1] was shown first in the UI; items[0] won.
+        $this->engine->recordVote($session, $items[0], $items[1], firstShown: $items[1]);
+
+        $ballot = Ballot::query()->firstOrFail();
+        $this->assertSame($items[1]->type, $ballot->first_shown_votable_type);
+        $this->assertSame($items[1]->id, $ballot->first_shown_votable_id);
+
+        // Winner is position 0, loser position 1; was_first_shown flags the loser.
+        $winnerItem = $ballot->ballotItems()->where('votable_id', $items[0]->id)->firstOrFail();
+        $loserItem = $ballot->ballotItems()->where('votable_id', $items[1]->id)->firstOrFail();
+        $this->assertSame(0, $winnerItem->position);
+        $this->assertFalse($winnerItem->was_first_shown);
+        $this->assertSame(1, $loserItem->position);
+        $this->assertTrue($loserItem->was_first_shown);
+    }
+
+    public function test_skipped_set_records_pair_key_and_is_not_offered_again(): void
+    {
+        $items = $this->candidates(2);
+        $session = $this->engine->startSession('user', 1, VotingSystem::LIST_RANKING, 'my_list', $items);
+
+        $pair = $this->engine->nextComparison($session);
+        $this->assertNotNull($pair);
+        $this->engine->skip($session, $pair[0], $pair[1]);
+
+        $skip = Ballot::query()->firstOrFail();
+        $this->assertSame(Ballot::STATUS_SKIPPED, $skip->status);
+        $this->assertNotNull($skip->pair_key);
+        $this->assertSame(0, BallotItem::query()->count());
+
+        // Only one possible pair, and it is skipped -> nothing more to offer.
+        $this->assertNull($this->engine->nextComparison($session));
+    }
+
+    public function test_voting_a_previously_skipped_set_replaces_the_skip_ballot(): void
+    {
+        $items = $this->candidates(2);
+        $session = $this->engine->startSession('user', 1, VotingSystem::LIST_RANKING, 'my_list', $items);
+
+        $this->engine->skip($session, $items[0], $items[1]);
+        $this->engine->recordVote($session, $items[0], $items[1]);
+
+        // The skip is replaced (same pair_key), leaving exactly one decided ballot.
+        $this->assertSame(1, Ballot::query()->count());
+        $ballot = Ballot::query()->firstOrFail();
+        $this->assertSame(Ballot::STATUS_DECIDED, $ballot->status);
+        $this->assertSame(2, $ballot->ballotItems()->count());
+    }
+
+    public function test_winner_is_null_for_an_all_zero_ballot(): void
+    {
+        $items = $this->candidates(2);
+        $session = $this->engine->startSession('user', 1, VotingSystem::LIST_RANKING, 'my_list', $items);
+
+        $ballot = Ballot::query()->create([
+            'voting_session_id' => $session->id,
+            'status' => Ballot::STATUS_DECIDED,
+            'pair_key' => collect($items)->map->handle()->sort()->implode('|'),
+            'group' => 1,
+        ]);
+        foreach ($items as $position => $item) {
+            BallotItem::query()->create([
+                'ballot_id' => $ballot->id,
+                'votable_type' => $item->type,
+                'votable_id' => $item->id,
+                'score' => 0,
+                'position' => $position,
+            ]);
+        }
+
+        // No positive score -> no winner.
+        $this->assertNull($ballot->winner());
+    }
+
+    /**
+     * The ballot/score model generalizes head-to-head (2 items) to variable
+     * arity: a ranked-choice ballot is N items each carrying a positional score,
+     * and the "winner" is simply the highest score (no winner column).
+     */
+    public function test_n_item_ballot_stores_positional_scores_and_resolves_winner(): void
+    {
+        $items = $this->candidates(4);
+        $session = $this->engine->startSession('user', 1, VotingSystem::LIST_RANKING, 'ranked', $items);
+
+        $pairKey = collect($items)->map->handle()->sort()->implode('|');
+        $ballot = Ballot::query()->create([
+            'voting_session_id' => $session->id,
+            'status' => Ballot::STATUS_DECIDED,
+            'pair_key' => $pairKey,
+            'group' => 1,
+        ]);
+
+        // First place scores highest; one fractional score to prove decimal(10,6)
+        // precision round-trips.
+        $scores = [4.0, 3.5, 2.25, 0.333333];
+        foreach ($items as $position => $item) {
+            BallotItem::query()->create([
+                'ballot_id' => $ballot->id,
+                'votable_type' => $item->type,
+                'votable_id' => $item->id,
+                'score' => $scores[$position],
+                'position' => $position,
+            ]);
+        }
+
+        $this->assertSame(4, $ballot->ballotItems()->count());
+
+        $winner = $ballot->winner();
+        $this->assertNotNull($winner);
+        $this->assertSame($items[0]->id, $winner->votable_id);
+        $this->assertEqualsWithDelta(4.0, (float) $winner->score, 1e-9);
+
+        // Fractional score survives the decimal(10,6) round-trip.
+        $last = $ballot->ballotItems()->where('votable_id', $items[3]->id)->firstOrFail();
+        $this->assertEqualsWithDelta(0.333333, (float) $last->score, 1e-9);
+
+        // The pair_key is the full, order-independent set handle (N votables).
+        $reordered = ComparisonPairKey::forVotables($items[3], $items[0], $items[2], $items[1]);
+        $this->assertSame($pairKey, $reordered);
     }
 }

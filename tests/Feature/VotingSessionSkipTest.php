@@ -7,7 +7,8 @@ namespace Polis\Plugin\Voting\Tests\Feature;
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Polis\Plugin\Voting\Enums\VotingSystem;
-use Polis\Plugin\Voting\Models\VotingComparison;
+use Polis\Plugin\Voting\Models\Ballot;
+use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotableItem;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
@@ -55,7 +56,9 @@ final class VotingSessionSkipTest extends ApplicationTestCase
             ->assertOk()
             ->assertJsonStructure(['session', 'next_comparison', 'progress']);
 
-        $this->assertSame(1, VotingComparison::query()->where('skipped', true)->count());
+        // A skipped ballot is recorded with status=skipped and carries no items.
+        $this->assertSame(1, Ballot::query()->where('status', Ballot::STATUS_SKIPPED)->count());
+        $this->assertSame(0, BallotItem::query()->count());
     }
 
     public function test_item_a_is_required(): void

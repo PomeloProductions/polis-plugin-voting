@@ -7,8 +7,8 @@ namespace Polis\Plugin\Voting\Tests\Feature;
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Polis\Plugin\Voting\Enums\VotingSystem;
+use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\ItemRanking;
-use Polis\Plugin\Voting\Models\VotingComparison;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotableItem;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
@@ -58,7 +58,7 @@ final class VotingSessionVoteTest extends ApplicationTestCase
             ->assertOk()
             ->assertJsonStructure(['session', 'next_comparison', 'progress']);
 
-        $this->assertSame(1, VotingComparison::query()->count());
+        $this->assertSame(1, Ballot::query()->count());
         $this->assertSame(1, ItemRanking::query()->where('votable_id', $this->a->id)->firstOrFail()->wins);
     }
 

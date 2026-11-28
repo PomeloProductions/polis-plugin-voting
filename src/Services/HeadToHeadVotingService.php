@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Polis\Plugin\Voting\Services;
 
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Carbon;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Enums\VotingSystem;
+use Polis\Plugin\Voting\Models\Ballot;
+use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
-use Polis\Plugin\Voting\Models\VotingComparison;
 use Polis\Plugin\Voting\Models\VotingSession;
 use Polis\Plugin\Voting\Support\VotableItem;
 
@@ -138,29 +140,14 @@ class HeadToHeadVotingService implements VotingEngineContract
         VotableItem $loser,
         ?VotableItem $firstShown = null
     ): void {
-        [$a, $b] = $this->normalisePair($winner, $loser);
-
-        // Replace any prior (soft-deleted or live) comparison of this pair in the
-        // session so re-voting updates rather than duplicates.
-        $this->comparisonQuery($session)
-            ->where('item_a_type', $a->type)->where('item_a_id', $a->id)
-            ->where('item_b_type', $b->type)->where('item_b_id', $b->id)
-            ->forceDelete();
-
-        $comparison = new VotingComparison;
-        $comparison->voting_session_id = $session->id;
-        $comparison->item_a_type = $a->type;
-        $comparison->item_a_id = $a->id;
-        $comparison->item_b_type = $b->type;
-        $comparison->item_b_id = $b->id;
-        $comparison->winner_type = $winner->type;
-        $comparison->winner_id = $winner->id;
-        if ($firstShown !== null) {
-            $comparison->first_shown_type = $firstShown->type;
-            $comparison->first_shown_id = $firstShown->id;
-        }
-        $comparison->group = $session->current_group;
-        $comparison->save();
+        // The vote is folded into each votable's score: head-to-head is the
+        // 2-item case (winner = 1, loser = 0). Ordered winner-first so position
+        // reflects rank.
+        $this->recordBallot(
+            $session,
+            scores: [[$winner, 1.0], [$loser, 0.0]],
+            firstShown: $firstShown,
+        );
 
         $session->comparisons_made++;
         $session->last_winner_type = $winner->type;
@@ -180,17 +167,13 @@ class HeadToHeadVotingService implements VotingEngineContract
 
     public function skip(VotingSession $session, VotableItem $itemA, VotableItem $itemB): void
     {
-        [$a, $b] = $this->normalisePair($itemA, $itemB);
-
-        $comparison = new VotingComparison;
-        $comparison->voting_session_id = $session->id;
-        $comparison->item_a_type = $a->type;
-        $comparison->item_a_id = $a->id;
-        $comparison->item_b_type = $b->type;
-        $comparison->item_b_id = $b->id;
-        $comparison->skipped = true;
-        $comparison->group = $session->current_group;
-        $comparison->save();
+        // A skipped ballot records the set (so the pair is not offered again) but
+        // carries no item scores.
+        $this->recordBallot(
+            $session,
+            votables: [$itemA, $itemB],
+            status: Ballot::STATUS_SKIPPED,
+        );
     }
 
     public function completeSession(VotingSession $session): void
@@ -473,16 +456,20 @@ class HeadToHeadVotingService implements VotingEngineContract
     }
 
     /**
+     * The set of already-decided/skipped ballot keys in this session, keyed by
+     * `pair_key`. Soft-deleted (undone) ballots are excluded, so an undone set is
+     * free to be offered again.
+     *
      * @return array<string, true>
      */
     private function comparedHandles(VotingSession $session): array
     {
-        $rows = $this->comparisonQuery($session)->get(['item_a_type', 'item_a_id', 'item_b_type', 'item_b_id']);
+        $rows = $this->ballotQuery($session)->get(['pair_key']);
         $compared = [];
         foreach ($rows as $row) {
-            $a = new VotableItem($row->item_a_type, (int) $row->item_a_id);
-            $b = new VotableItem($row->item_b_type, (int) $row->item_b_id);
-            $compared[$this->pairKey($a, $b)] = true;
+            if ($row->pair_key !== null) {
+                $compared[$row->pair_key] = true;
+            }
         }
 
         return $compared;
@@ -526,30 +513,95 @@ class HeadToHeadVotingService implements VotingEngineContract
         return $counts;
     }
 
-    private function comparisonQuery(VotingSession $session)
-    {
-        return VotingComparison::query()->where('voting_session_id', $session->id);
-    }
-
     /**
-     * Order-independent pair key across polymorphic items (uses the string
-     * handle so types never collide).
+     * Live (non-undone) ballots for this session.
      */
-    private function pairKey(VotableItem $a, VotableItem $b): string
+    private function ballotQuery(VotingSession $session)
     {
-        $handles = [$a->handle(), $b->handle()];
-        sort($handles);
-
-        return implode('|', $handles);
+        return Ballot::query()->where('voting_session_id', $session->id);
     }
 
     /**
-     * Normalise a pair so item_a is the lexicographically-lower handle.
+     * Persist one ballot over a SET of votables plus a BallotItem per scored
+     * entry. The set is de-duplicated by `pair_key`: any prior ballot (live or
+     * undone) over the same set in this session is force-replaced so re-voting
+     * updates rather than duplicates.
      *
-     * @return array{0: VotableItem, 1: VotableItem}
+     * Head-to-head is the 2-item case; the same path records an N-item ballot by
+     * passing N scored entries. A skipped ballot passes no scores (no items).
+     *
+     * @param  array<int, VotableItem>  $votables  The full set (for pair_key); derived from $scores when omitted.
+     * @param  array<int, array{0: VotableItem, 1: float}>  $scores  Rank-ordered votable + score; empty for a skip.
      */
-    private function normalisePair(VotableItem $x, VotableItem $y): array
+    private function recordBallot(
+        VotingSession $session,
+        array $votables = [],
+        array $scores = [],
+        string $status = Ballot::STATUS_DECIDED,
+        ?VotableItem $firstShown = null,
+    ): Ballot {
+        if ($votables === []) {
+            $votables = array_map(static fn (array $s): VotableItem => $s[0], $scores);
+        }
+
+        $pairKey = $this->pairKey(...$votables);
+        $this->replaceBallotsByPairKey($session, $pairKey);
+
+        $ballot = new Ballot;
+        $ballot->voting_session_id = $session->id;
+        $ballot->status = $status;
+        $ballot->pair_key = $pairKey;
+        if ($firstShown !== null) {
+            $ballot->first_shown_votable_type = $firstShown->type;
+            $ballot->first_shown_votable_id = $firstShown->id;
+        }
+        $ballot->group = $session->current_group;
+        $ballot->save();
+
+        $position = 0;
+        foreach ($scores as [$votable, $score]) {
+            $item = new BallotItem;
+            $item->ballot_id = $ballot->id;
+            $item->votable_type = $votable->type;
+            $item->votable_id = $votable->id;
+            $item->score = $score;
+            $item->was_first_shown = $firstShown !== null && $votable->equals($firstShown);
+            $item->position = $position++;
+            $item->save();
+        }
+
+        return $ballot;
+    }
+
+    /**
+     * Force-remove any prior ballot (live or soft-deleted) over the same set in
+     * this session, along with its items.
+     */
+    private function replaceBallotsByPairKey(VotingSession $session, string $pairKey): void
     {
-        return $x->handle() <= $y->handle() ? [$x, $y] : [$y, $x];
+        $ballots = Ballot::query()
+            ->withoutGlobalScope(SoftDeletingScope::class)
+            ->where('voting_session_id', $session->id)
+            ->where('pair_key', $pairKey)
+            ->get();
+
+        if ($ballots->isEmpty()) {
+            return;
+        }
+
+        BallotItem::query()->whereIn('ballot_id', $ballots->modelKeys())->delete();
+
+        foreach ($ballots as $ballot) {
+            $ballot->forceDelete();
+        }
+    }
+
+    /**
+     * Order-independent pair_key across the SET of polymorphic votables (uses the
+     * string handle so types never collide; generalizes to N votables).
+     */
+    private function pairKey(VotableItem ...$items): string
+    {
+        return ComparisonPairKey::forVotables(...$items);
     }
 }

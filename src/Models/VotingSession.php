@@ -109,8 +109,8 @@ class VotingSession extends Model
         return $this->morphTo('focus_votable');
     }
 
-    public function comparisons(): HasMany
+    public function ballots(): HasMany
     {
-        return $this->hasMany(VotingComparison::class, 'voting_session_id');
+        return $this->hasMany(Ballot::class, 'voting_session_id');
     }
 }

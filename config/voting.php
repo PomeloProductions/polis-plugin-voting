@@ -19,10 +19,10 @@ use Polis\Plugin\Voting\Services\ScoreProximityWeighting;
 */
 
 return [
-    // The engine column prefix. Tables ship as `voting_sessions`,
-    // `voting_comparisons`, `item_rankings`. If a consumer app already owns a
-    // `voting_sessions` table, set a prefix (e.g. "polis_") to namespace the
-    // plugin's own tables and avoid a collision.
+    // The engine column prefix. Tables ship as `voting_sessions`, `ballots`,
+    // `ballot_items`, `item_rankings`. If a consumer app already owns one of
+    // these table names, set a prefix (e.g. "polis_") to namespace the plugin's
+    // own tables and avoid a collision.
     'table_prefix' => '',
 
     // Smart pair-selection weighting knobs. Defaults mirror the engine the
