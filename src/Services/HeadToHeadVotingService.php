@@ -250,8 +250,15 @@ class HeadToHeadVotingService implements VotingEngineContract
         if ($insert !== []) {
             // Chunk the seed so a large list (tens of thousands of items) does not
             // exceed the driver's bound-parameter limit (MySQL caps at 65535).
+            //
+            // insertOrIgnore, not insert: the existing-row filter above is a
+            // read-then-write that is NOT atomic, so two sessions starting on the
+            // same (owner, list) concurrently can both compute the same insert set
+            // and race. The owner+votable+list unique index is the real guard —
+            // ignore the duplicate rather than 500. A seed row is a zeroed
+            // placeholder, so the loser silently reusing the winner's row is correct.
             foreach (array_chunk($insert, 1000) as $batch) {
-                DB::table($table)->insert($batch);
+                DB::table($table)->insertOrIgnore($batch);
             }
         }
 

@@ -70,6 +70,29 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
         $this->assertSame(4, ItemRanking::query()->where('owner_id', 1)->where('list_id', 1)->count());
     }
 
+    /**
+     * Re-seeding the same (owner, list_id) must be safe and row-stable.
+     *
+     * The ranking seed is a read-then-write (filter out rows that already exist,
+     * insert the rest) that is NOT atomic, so two sessions starting on the same
+     * ledger concurrently can both compute the same insert set and race the
+     * owner+votable+list unique index — the loser previously 500'd. The seed now
+     * `insertOrIgnore`s, so a row that already exists is tolerated rather than
+     * fatal. This locks that contract: a second start over the same items leaves
+     * exactly one ranking row per candidate and never throws.
+     */
+    public function test_restarting_the_same_ledger_is_idempotent_and_does_not_duplicate_rankings(): void
+    {
+        $items = $this->candidates(4);
+
+        $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
+        // Second start on the same owner + ledger with the same pool — the rows
+        // already exist. Must not throw and must not duplicate.
+        $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
+
+        $this->assertSame(4, ItemRanking::query()->where('owner_id', 1)->where('list_id', 1)->count());
+    }
+
     public function test_method_defaults_to_head_to_head_for_the_session(): void
     {
         $items = $this->candidates(2);
