@@ -248,7 +248,11 @@ class HeadToHeadVotingService implements VotingEngineContract
         }
 
         if ($insert !== []) {
-            DB::table($table)->insert($insert);
+            // Chunk the seed so a large list (tens of thousands of items) does not
+            // exceed the driver's bound-parameter limit (MySQL caps at 65535).
+            foreach (array_chunk($insert, 1000) as $batch) {
+                DB::table($table)->insert($batch);
+            }
         }
 
         // Renumber dense global ordinals across the whole scope so the freshly
@@ -281,16 +285,20 @@ class HeadToHeadVotingService implements VotingEngineContract
 
         $ranks = RankAssigner::assignSequential($rows);
 
+        // Ranks are computed over the FULL ordered scope above; the write is then
+        // chunked so a large list does not build one oversized CASE/IN statement.
         // ids come from the DB (integers) so inlining them in the CASE is safe.
-        $case = 'CASE id';
-        foreach ($ranks as $id => $rank) {
-            $case .= " WHEN {$id} THEN {$rank}";
-        }
-        $case .= ' END';
+        foreach (array_chunk($ranks, 1000, true) as $chunk) {
+            $case = 'CASE id';
+            foreach ($chunk as $id => $rank) {
+                $case .= " WHEN {$id} THEN {$rank}";
+            }
+            $case .= ' END';
 
-        DB::table(VotingTables::itemRankings())
-            ->whereIn('id', array_keys($ranks))
-            ->update(['global_rank' => DB::raw($case)]);
+            DB::table(VotingTables::itemRankings())
+                ->whereIn('id', array_keys($chunk))
+                ->update(['global_rank' => DB::raw($case)]);
+        }
     }
 
     private function ensureRanking(VotingSession $session, VotableItem $item): ItemRanking

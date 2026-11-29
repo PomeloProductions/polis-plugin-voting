@@ -80,15 +80,18 @@ final class RecalculateItemRankings implements RankingRecalculator
 
         $ranks = RankAssigner::assignSequential($rows);
 
-        $case = 'CASE id';
-        foreach ($ranks as $id => $rank) {
-            $case .= " WHEN {$id} THEN {$rank}";
-        }
-        $case .= ' END';
+        // Chunk the write so a large ledger does not build one oversized CASE/IN.
+        foreach (array_chunk($ranks, 1000, true) as $chunk) {
+            $case = 'CASE id';
+            foreach ($chunk as $id => $rank) {
+                $case .= " WHEN {$id} THEN {$rank}";
+            }
+            $case .= ' END';
 
-        DB::table(VotingTables::itemRankings())
-            ->whereIn('id', array_keys($ranks))
-            ->update(['global_rank' => DB::raw($case)]);
+            DB::table(VotingTables::itemRankings())
+                ->whereIn('id', array_keys($chunk))
+                ->update(['global_rank' => DB::raw($case)]);
+        }
     }
 
     /**
