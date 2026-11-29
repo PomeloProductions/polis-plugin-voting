@@ -6,12 +6,13 @@ namespace Polis\Plugin\Voting\Tests\Feature;
 
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotableItem;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
 
 /**
- * GET /voting/rankings — the current rankings for an owner + voting_type.
+ * GET /voting/rankings — the current rankings for an owner + ledger (list_id).
  */
 final class VotingRankingsTest extends ApplicationTestCase
 {
@@ -27,7 +28,7 @@ final class VotingRankingsTest extends ApplicationTestCase
             $items[] = new VotableItem(Candidate::class, $c->id);
         }
         $engine = new HeadToHeadVotingService;
-        $session = $engine->startSession('user', 1, 'my_list', $items);
+        $session = $engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
         $engine->recordVote($session, $items[0], $items[1]);
     }
 
@@ -36,14 +37,14 @@ final class VotingRankingsTest extends ApplicationTestCase
         $this->getJson('voting/rankings?'.http_build_query([
             'owner_type' => 'user',
             'owner_id' => 1,
-            'voting_type' => 'my_list',
+            'list_id' => 1,
         ]))
             ->assertOk()
             ->assertJsonStructure(['rankings' => [['votable_id', 'wins', 'aggregate_score']]])
             ->assertJsonPath('rankings.0.wins', 1);
     }
 
-    public function test_voting_type_is_required(): void
+    public function test_list_id_is_required(): void
     {
         $this->getJson('voting/rankings?'.http_build_query([
             'owner_type' => 'user',

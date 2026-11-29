@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Http\Requests\SkipRequest;
 use Polis\Plugin\Voting\Http\Requests\StartSessionRequest;
 use Polis\Plugin\Voting\Http\Requests\VoteRequest;
@@ -33,22 +34,17 @@ class VotingSessionController extends Controller
     {
         [$ownerType, $ownerId] = $this->resolveOwner($request);
 
-        $votingType = $request->string('voting_type')->toString();
+        $method = VotingMethod::tryFrom($request->string('voting_method')->toString())
+            ?? VotingMethod::HEAD_TO_HEAD;
 
         $items = array_map(
             static fn (array $i): VotableItem => VotableItem::fromArray($i),
             $request->array('items'),
         );
 
-        $options = $this->parseOptions($request->array('options'));
+        $options = $request->array('options');
 
-        // `system` is an optional consumer-defined metadata label carried through
-        // as an option; the engine stores but never branches on it.
-        if ($request->filled('system')) {
-            $options['system'] = $request->string('system')->toString();
-        }
-
-        $session = $this->engine->startSession($ownerType, $ownerId, $votingType, $items, $options);
+        $session = $this->engine->startSession($ownerType, $ownerId, $method, $items, $options);
         $next = $this->engine->nextComparison($session);
 
         return response()->json([
@@ -110,12 +106,12 @@ class VotingSessionController extends Controller
     public function rankings(Request $request): JsonResponse
     {
         [$ownerType, $ownerId] = $this->resolveOwner($request);
-        $votingType = $request->string('voting_type')->toString();
 
-        abort_if($votingType === '', 422, 'voting_type is required.');
+        abort_if(! $request->filled('list_id'), 422, 'list_id is required.');
+        $listId = (int) $request->input('list_id');
 
         return response()->json([
-            'rankings' => $this->engine->rankings($ownerType, $ownerId, $votingType),
+            'rankings' => $this->engine->rankings($ownerType, $ownerId, $listId),
         ]);
     }
 
@@ -139,20 +135,7 @@ class VotingSessionController extends Controller
     }
 
     /**
-     * @param  array<string, mixed>  $options
-     * @return array<string, mixed>
-     */
-    private function parseOptions(array $options): array
-    {
-        if (isset($options['focus']) && is_array($options['focus'])) {
-            $options['focus'] = VotableItem::fromArray($options['focus']);
-        }
-
-        return $options;
-    }
-
-    /**
-     * @param  array{0: VotableItem, 1: VotableItem}|null  $pair
+     * @param  array<int, VotableItem>|null  $pair
      * @return array<int, array<string, mixed>>|null
      */
     private function presentPair(?array $pair): ?array
@@ -161,6 +144,6 @@ class VotingSessionController extends Controller
             return null;
         }
 
-        return [$pair[0]->toArray(), $pair[1]->toArray()];
+        return array_map(static fn (VotableItem $i): array => $i->toArray(), $pair);
     }
 }

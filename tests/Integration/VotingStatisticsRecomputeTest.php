@@ -10,6 +10,7 @@ use App\Models\Statistic\TargetStatistic;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Polis\Contracts\Repositories\Statistic\TargetStatisticRepositoryContract;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
@@ -76,7 +77,7 @@ final class VotingStatisticsRecomputeTest extends ApplicationTestCase
         [$a, $b, $c, $d, $e] = $this->candidates(5);
 
         $session = $this->engine->startSession(
-            'user', $owner->id, 'picks', [$a, $b, $c, $d, $e],
+            'user', $owner->id, VotingMethod::HEAD_TO_HEAD, [$a, $b, $c, $d, $e], ['list_id' => 100],
         );
 
         // Decided binary ballots (also update the item_rankings cache).
@@ -131,7 +132,7 @@ final class VotingStatisticsRecomputeTest extends ApplicationTestCase
 
             $this->assertEqualsWithDelta($completed, (float) $completedCell->value, 1e-9);
             $this->assertEqualsWithDelta($score, (float) $scoreCell->value, 1e-9);
-            $this->assertSame('picks', $completedCell->result['tuple']['voting_type']['value']);
+            $this->assertSame(100, (int) $completedCell->result['tuple']['list_id']['value']);
 
             // The derived win-rate cell carries the SAME dimension_key as its
             // operand cells (no result.tuple of its own), so align on that key.
@@ -153,7 +154,7 @@ final class VotingStatisticsRecomputeTest extends ApplicationTestCase
             $ranking = ItemRanking::query()
                 ->where('owner_type', 'user')
                 ->where('owner_id', $owner->id)
-                ->where('voting_type', 'picks')
+                ->where('list_id', 100)
                 ->where('votable_type', $item->type)
                 ->where('votable_id', $item->id)
                 ->firstOrFail();

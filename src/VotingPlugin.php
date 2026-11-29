@@ -23,17 +23,12 @@ use Polis\Plugins\PluginRegistrar;
  * {@see register()} once and applies the declared capabilities. No provider
  * hand-wiring is required.
  *
- * This plugin contributes a self-contained, ENTITY-AGNOSTIC head-to-head
- * (pairwise) ranking engine. It implements ONE comparison mechanism that
- * powers THREE user-selectable systems, chosen per session via a REQUIRED
- * `voting_type` + `system`:
- *
- *  1. LIST_RANKING          — persistent pairwise ranking of items within one
- *                             list; same-list comparisons allowed.
- *  2. CROSS_LIST            — rank the top items ACROSS lists; only cross-list
- *                             comparisons; depends on list-ranking scores.
- *  3. DECISION_HELPER       — ephemeral "what to pick" ranking, cleared each
- *                             session.
+ * This plugin contributes a self-contained, ENTITY-AGNOSTIC voting engine that
+ * provides only RAW voting data. Its single "type" concept is the voting METHOD
+ * (how a ballot is displayed and answered — head_to_head / ranked_choice /
+ * multiple_choice); rankings are scoped by the ledger key `list_id`. WHICH items
+ * form a ballot and how results are interpreted are CONSUMER concerns (the bound
+ * {@see BallotCreationStrategy} and the consumer's own state).
  *
  * The engine knows nothing about the domain of the things it ranks: an item is
  * identified by a generic polymorphic pair `(votable_type, votable_id)` and an
@@ -71,9 +66,6 @@ final class VotingPlugin implements PluginContract
             'bindings',
             'config',
             'statistics',
-            'system:list_ranking',
-            'system:cross_list',
-            'system:decision_helper',
         ];
     }
 
@@ -88,7 +80,7 @@ final class VotingPlugin implements PluginContract
                 ],
                 // Ballot creation is the consumer's seam: a consumer binds its
                 // own candidate-pool/eligibility/arity strategy (App\...), else
-                // the package default preserves today's smart selection.
+                // the package default (a trivial random eligible pair).
                 BallotCreationStrategy::class => [
                     \App\Services\Voting\DefaultBallotCreationStrategy::class,
                     DefaultBallotCreationStrategy::class,

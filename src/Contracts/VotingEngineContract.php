@@ -4,23 +4,24 @@ declare(strict_types=1);
 
 namespace Polis\Plugin\Voting\Contracts;
 
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\ItemRanking;
 use Polis\Plugin\Voting\Models\VotingSession;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotableItem;
 
 /**
- * The entity-agnostic head-to-head voting engine.
+ * The entity-agnostic voting engine — raw voting data only.
  *
- * ONE pairwise mechanism; it persists comparisons and per-owner rankings but
- * owns no notion of "systems" — ballot creation is delegated to a bound
- * {@see BallotCreationStrategy} and the only per-session switches are plain
- * session flags (`ephemeral`, `allow_same_list`). A consumer app binds its own
- * implementation over this contract (the plugin registers a consumer-override-
- * aware binding), or uses the shipped {@see HeadToHeadVotingService}.
+ * It persists comparisons and per-owner rankings but interprets nothing. Ballot
+ * creation is delegated to a bound {@see BallotCreationStrategy}; the engine's
+ * only "type" concept is the {@see VotingMethod} (how a ballot is displayed and
+ * answered), and the only per-session switches are plain flags (`ephemeral`,
+ * `allow_same_list`). A consumer app binds its own implementation over this
+ * contract, or uses the shipped {@see HeadToHeadVotingService}.
  *
- * `voting_type` is REQUIRED on {@see startSession()}; `system` is an OPTIONAL
- * consumer-defined metadata label passed via `$options` and never branched on.
+ * Rankings are scoped by `list_id` — the ledger key. Rankings aggregate per
+ * `(owner_type, owner_id, list_id)`; `voting_method` is NOT a scope.
  */
 interface VotingEngineContract
 {
@@ -29,33 +30,31 @@ interface VotingEngineContract
      *
      * @param  string  $ownerType  Polymorphic owner type (e.g. App\Models\User).
      * @param  int  $ownerId  Owner id.
-     * @param  string  $votingType  REQUIRED consumer category label.
+     * @param  VotingMethod  $method  How ballots are displayed and answered.
      * @param  array<int, VotableItem>  $items  The candidate pool to rank.
-     * @param  array<string, mixed>  $options  system (string label), ephemeral,
-     *                                         allow_same_list, subset_only,
-     *                                         is_comprehensive, is_revote,
-     *                                         is_find_the_best, win_goal, list_id,
-     *                                         focus (VotableItem).
+     * @param  array<string, mixed>  $options  ephemeral, allow_same_list, list_id
+     *                                         (the ledger key; defaults to the
+     *                                         items' common list).
      */
     public function startSession(
         string $ownerType,
         int $ownerId,
-        string $votingType,
+        VotingMethod $method,
         array $items,
         array $options = []
     ): VotingSession;
 
     /**
-     * The next pair to present, or null when the session is complete.
+     * The next set of votables to present, or null when the session is complete.
      *
-     * @return array{0: VotableItem, 1: VotableItem}|null
+     * @return array<int, VotableItem>|null
      */
     public function nextComparison(VotingSession $session): ?array;
 
     /**
      * Record the outcome of a comparison. The winner/loser must be the two items
      * of a valid pair. Persists the comparison, updates rankings (unless the
-     * system is ephemeral), and advances session state.
+     * session is ephemeral), and advances session state.
      */
     public function recordVote(
         VotingSession $session,
@@ -70,16 +69,16 @@ interface VotingEngineContract
     public function skip(VotingSession $session, VotableItem $itemA, VotableItem $itemB): void;
 
     /**
-     * Mark a session complete; lock placements for persistent systems.
+     * Mark a session complete.
      */
     public function completeSession(VotingSession $session): void;
 
     /**
-     * The current ranking rows for an owner + voting_type, best first.
+     * The current ranking rows for an owner + ledger (list_id), best first.
      *
      * @return array<int, ItemRanking>
      */
-    public function rankings(string $ownerType, int $ownerId, string $votingType): array;
+    public function rankings(string $ownerType, int $ownerId, int $listId): array;
 
     /**
      * A progress summary for an active session (votes cast, estimated completion).

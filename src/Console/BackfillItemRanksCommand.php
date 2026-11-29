@@ -5,46 +5,46 @@ declare(strict_types=1);
 namespace Polis\Plugin\Voting\Console;
 
 use Illuminate\Console\Command;
+use Polis\Plugin\Voting\Contracts\RankingRecalculator;
 use Polis\Plugin\Voting\Models\ItemRanking;
-use Polis\Plugin\Voting\Services\RankMaintainer;
 
 /**
- * Assigns persisted item ranks (global_rank + list_rank) across existing
- * {@see ItemRanking} data by one full ordered pass per owner + voting_type.
+ * Rebuilds persisted item rankings (tallies + global_rank) across existing
+ * {@see ItemRanking} data by one full recompute per owner + ledger (`list_id`).
  *
- * Use it when migrating data created before incremental ranking, or when first
- * enabling the feature. With --owner-type/--owner-id/--voting-type it backfills a
- * single scope; with none it sweeps every distinct (owner_type, owner_id,
- * voting_type) tuple that has ranking rows.
+ * Use it when migrating data created before the current ranking path, or when
+ * first enabling the feature. With --owner-type/--owner-id/--list-id it rebuilds
+ * a single scope; with none it sweeps every distinct (owner_type, owner_id,
+ * list_id) tuple that has ranking rows.
  */
 final class BackfillItemRanksCommand extends Command
 {
     protected $signature = 'voting:backfill-ranks
         {--owner-type= : Restrict to this owner morph type}
         {--owner-id= : Restrict to this owner id}
-        {--voting-type= : Restrict to this voting_type}';
+        {--list-id= : Restrict to this ledger (list_id)}';
 
-    protected $description = 'Backfill persisted item_rankings ranks (global_rank + list_rank) by a full ordered pass.';
+    protected $description = 'Rebuild persisted item_rankings (tallies + global_rank) from the active ballot ledger.';
 
-    public function handle(RankMaintainer $maintainer): int
+    public function handle(RankingRecalculator $recalculator): int
     {
         $ownerType = $this->option('owner-type');
         $ownerId = $this->option('owner-id');
-        $votingType = $this->option('voting-type');
+        $listId = $this->option('list-id');
 
         $scopes = ItemRanking::query()
-            ->select('owner_type', 'owner_id', 'voting_type')
+            ->select('owner_type', 'owner_id', 'list_id')
             ->when($ownerType !== null, fn ($q) => $q->where('owner_type', $ownerType))
             ->when($ownerId !== null, fn ($q) => $q->where('owner_id', (int) $ownerId))
-            ->when($votingType !== null, fn ($q) => $q->where('voting_type', $votingType))
+            ->when($listId !== null, fn ($q) => $q->where('list_id', (int) $listId))
             ->distinct()
             ->get();
 
         foreach ($scopes as $scope) {
-            $maintainer->backfill($scope->owner_type, (int) $scope->owner_id, $scope->voting_type);
+            $recalculator->recalculate($scope->owner_type, (int) $scope->owner_id, (int) $scope->list_id);
         }
 
-        $this->info("Backfilled ranks for {$scopes->count()} scope(s).");
+        $this->info("Rebuilt rankings for {$scopes->count()} scope(s).");
 
         return self::SUCCESS;
     }

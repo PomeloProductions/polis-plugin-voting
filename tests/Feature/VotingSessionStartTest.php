@@ -6,12 +6,13 @@ namespace Polis\Plugin\Voting\Tests\Feature;
 
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\VotingSession;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
 
 /**
- * POST /voting/sessions — start a session. REQUIRED voting_type + at least two
- * items. `system` is an OPTIONAL consumer-defined metadata label.
+ * POST /voting/sessions — start a session. REQUIRED at least two items.
+ * `voting_method` is OPTIONAL and defaults to head_to_head.
  */
 final class VotingSessionStartTest extends ApplicationTestCase
 {
@@ -26,10 +27,10 @@ final class VotingSessionStartTest extends ApplicationTestCase
         $b = Candidate::create(['title' => 'B']);
 
         return [
-            'system' => 'list_ranking',
-            'voting_type' => 'my_list',
+            'voting_method' => VotingMethod::HEAD_TO_HEAD->value,
             'owner_type' => 'user',
             'owner_id' => 1,
+            'options' => ['list_id' => 1],
             'items' => [
                 ['type' => Candidate::class, 'id' => $a->id],
                 ['type' => Candidate::class, 'id' => $b->id],
@@ -42,55 +43,36 @@ final class VotingSessionStartTest extends ApplicationTestCase
         $response = $this->postJson('voting/sessions', $this->validPayload());
 
         $response->assertCreated()
-            ->assertJsonStructure(['session' => ['id', 'system', 'voting_type'], 'next_comparison', 'progress']);
+            ->assertJsonStructure(['session' => ['id', 'voting_method', 'list_id'], 'next_comparison', 'progress']);
 
-        $this->assertDatabaseHas((new VotingSession)->getTable(), ['system' => 'list_ranking', 'voting_type' => 'my_list']);
+        $this->assertDatabaseHas((new VotingSession)->getTable(), [
+            'voting_method' => 'head_to_head',
+            'list_id' => 1,
+        ]);
     }
 
-    public function test_system_is_optional(): void
+    public function test_voting_method_is_optional_and_defaults_to_head_to_head(): void
     {
         $payload = $this->validPayload();
-        unset($payload['system']);
+        unset($payload['voting_method']);
 
         $response = $this->postJson('voting/sessions', $payload);
 
         $response->assertCreated();
-        // A session starts fine with no `system`; it stores null.
         $this->assertDatabaseHas((new VotingSession)->getTable(), [
-            'voting_type' => 'my_list',
-            'system' => null,
+            'list_id' => 1,
+            'voting_method' => 'head_to_head',
         ]);
     }
 
-    public function test_system_accepts_any_consumer_label(): void
+    public function test_voting_method_rejects_an_unknown_method(): void
     {
         $payload = $this->validPayload();
-        // `system` is a free-form metadata label now — any string is accepted
-        // and stored verbatim (the engine never branches on it).
-        $payload['system'] = 'my_custom_tab';
-
-        $this->postJson('voting/sessions', $payload)->assertCreated();
-        $this->assertDatabaseHas((new VotingSession)->getTable(), ['system' => 'my_custom_tab']);
-    }
-
-    public function test_voting_type_is_required(): void
-    {
-        $payload = $this->validPayload();
-        unset($payload['voting_type']);
+        $payload['voting_method'] = 'not_a_method';
 
         $this->postJson('voting/sessions', $payload)
             ->assertStatus(422)
-            ->assertJsonValidationErrors('voting_type');
-    }
-
-    public function test_voting_type_max_length(): void
-    {
-        $payload = $this->validPayload();
-        $payload['voting_type'] = str_repeat('x', 51);
-
-        $this->postJson('voting/sessions', $payload)
-            ->assertStatus(422)
-            ->assertJsonValidationErrors('voting_type');
+            ->assertJsonValidationErrors('voting_method');
     }
 
     public function test_items_are_required(): void
@@ -136,23 +118,23 @@ final class VotingSessionStartTest extends ApplicationTestCase
             ->assertJsonValidationErrors('items.0.id');
     }
 
-    public function test_win_goal_must_be_positive_integer(): void
+    public function test_list_id_option_must_be_integer(): void
     {
         $payload = $this->validPayload();
-        $payload['options'] = ['win_goal' => 0];
+        $payload['options'] = ['list_id' => 'nope'];
 
         $this->postJson('voting/sessions', $payload)
             ->assertStatus(422)
-            ->assertJsonValidationErrors('options.win_goal');
+            ->assertJsonValidationErrors('options.list_id');
     }
 
     public function test_boolean_options_must_be_boolean(): void
     {
         $payload = $this->validPayload();
-        $payload['options'] = ['is_comprehensive' => 'maybe'];
+        $payload['options'] = ['ephemeral' => 'maybe'];
 
         $this->postJson('voting/sessions', $payload)
             ->assertStatus(422)
-            ->assertJsonValidationErrors('options.is_comprehensive');
+            ->assertJsonValidationErrors('options.ephemeral');
     }
 }

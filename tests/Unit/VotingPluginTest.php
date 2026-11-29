@@ -31,9 +31,9 @@ final class VotingPluginTest extends TestCase
         $this->assertSame('voting', $plugin->key());
         $this->assertSame('Voting', $plugin->name());
         $this->assertSame(VotingPlugin::VERSION, $plugin->version());
-        $this->assertContains('system:list_ranking', $plugin->capabilities());
-        $this->assertContains('system:cross_list', $plugin->capabilities());
-        $this->assertContains('system:decision_helper', $plugin->capabilities());
+        $this->assertContains('routes', $plugin->capabilities());
+        $this->assertContains('migrations', $plugin->capabilities());
+        $this->assertContains('statistics', $plugin->capabilities());
     }
 
     public function test_register_declares_migrations_routes_binding_and_config(): void

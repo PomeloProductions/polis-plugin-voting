@@ -9,6 +9,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
@@ -17,88 +18,56 @@ use Polis\Plugin\Voting\Support\VotableItem;
 use Polis\Plugin\Voting\Support\VotingTables;
 
 /**
- * Entity-agnostic head-to-head (pairwise) voting engine.
+ * Entity-agnostic voting engine — raw voting data only.
  *
  * The engine persists comparisons + per-owner rankings and advances session
  * state. It knows nothing about the domain of the items it ranks — every item is
- * a polymorphic {@see VotableItem} — and nothing about which pairs to show:
- * ballot creation is delegated to a bound {@see BallotCreationStrategy} (the
- * consumer's seam). The engine's only two per-session behavioral switches are
- * plain session flags: `ephemeral` (don't persist rankings) and
- * `allow_same_list` (read by the strategy).
+ * a polymorphic {@see VotableItem} — nor about which items to compare next:
+ * ballot creation is delegated to a bound {@see BallotCreationStrategy}. Its only
+ * "type" concept is the {@see VotingMethod} (how a ballot is shown / answered);
+ * its only per-session behavioral switches are plain flags: `ephemeral` (don't
+ * persist rankings) and `allow_same_list` (read by the strategy).
  *
- * This is the generalized distillation of HighScoresCenter's voting engine; the
- * consumer composes its own "systems" (single-list placement, cross-list top-N,
- * ephemeral decision helper incl. the "find the best" tournament) out of those
- * flags plus a strategy.
+ * Rankings are scoped by `list_id` — the ledger key. Any interpretation of the
+ * raw data (placement, groups, champions, find-the-best, rankings meaning) is a
+ * CONSUMER concern and lives in the consumer's own state.
  */
 class HeadToHeadVotingService implements VotingEngineContract
 {
     public function __construct(
-        private readonly GroupProgressCalculator $progress = new GroupProgressCalculator,
-        private readonly RankMaintainer $rankMaintainer = new RankMaintainer,
         private readonly BallotCreationStrategy $ballotStrategy = new DefaultBallotCreationStrategy,
     ) {}
 
     public function startSession(
         string $ownerType,
         int $ownerId,
-        string $votingType,
+        VotingMethod $method,
         array $items,
         array $options = []
     ): VotingSession {
         $items = array_values($items);
 
-        $focus = $options['focus'] ?? null;
-        $isRevote = (bool) ($options['is_revote'] ?? false);
         $isEphemeral = (bool) ($options['ephemeral'] ?? false);
+        $listId = $this->resolveListId($options, $items);
 
         // Ephemeral sessions start clean: clear any prior ephemeral rankings for
-        // this owner + voting_type.
+        // this owner + ledger.
         if ($isEphemeral) {
-            $this->clearEphemeralRankings($ownerType, $ownerId, $votingType);
+            $this->clearRankings($ownerType, $ownerId, $listId);
         }
 
         $session = new VotingSession;
         $session->owner_type = $ownerType;
         $session->owner_id = $ownerId;
-        // `system` is an optional consumer-defined metadata label (e.g. a tab
-        // name); the engine never branches on it.
-        $session->system = isset($options['system']) ? (string) $options['system'] : null;
+        $session->list_id = $listId;
+        $session->voting_method = $method->value;
+        $session->status = VotingSession::STATUS_ACTIVE;
         $session->is_ephemeral = $isEphemeral;
         $session->allow_same_list = (bool) ($options['allow_same_list'] ?? true);
-        $session->voting_type = $votingType;
-        $session->status = VotingSession::STATUS_ACTIVE;
-        $session->subset_only = (bool) ($options['subset_only'] ?? false);
-        $session->is_comprehensive = (bool) ($options['is_comprehensive'] ?? false);
-        $session->is_revote = $isRevote;
-        $session->is_find_the_best = (bool) ($options['is_find_the_best'] ?? false);
-        $session->list_id = $options['list_id'] ?? null;
         $session->comparisons_made = 0;
-        $session->current_group = 1;
-
-        if ($focus instanceof VotableItem) {
-            $session->focus_votable_type = $focus->type;
-            $session->focus_votable_id = $focus->id;
-        }
-
-        // The candidate pool is pinned in session state so next-comparison
-        // selection is deterministic and independent of the host's data source.
-        $pool = array_map(static fn (VotableItem $i): array => $i->toArray(), $items);
-        $placements = ['pool' => $pool];
-
-        if ($session->is_find_the_best) {
-            $placements['find_the_best_wins'] = [];
-            $session->win_goal = (int) ($options['win_goal'] ?? max(3, (int) ceil(count($items) / 2)));
-            if ($items !== []) {
-                $champion = $items[0];
-                $session->champion_votable_type = $champion->type;
-                $session->champion_votable_id = $champion->id;
-                $session->champion_wins = 0;
-            }
-        }
-
-        $session->group_placements = $placements;
+        // Pin the candidate pool so ballot selection is deterministic and
+        // independent of the host's data source.
+        $session->items = array_map(static fn (VotableItem $i): array => $i->toArray(), $items);
         $session->save();
 
         // Persistent sessions ensure a ranking row exists for every candidate so
@@ -115,7 +84,7 @@ class HeadToHeadVotingService implements VotingEngineContract
     public function nextComparison(VotingSession $session): ?array
     {
         // Ballot creation is the consumer's seam: delegate entirely to the bound
-        // strategy (candidate pool, eligibility, arity, tournament progression).
+        // strategy (candidate pool, eligibility, arity).
         return $this->ballotStrategy->nextBallot($session);
     }
 
@@ -135,19 +104,13 @@ class HeadToHeadVotingService implements VotingEngineContract
         );
 
         $session->comparisons_made++;
-        $session->last_winner_type = $winner->type;
-        $session->last_winner_id = $winner->id;
-
-        if ($session->is_find_the_best) {
-            $this->applyFindTheBest($session, $winner, $loser);
-        }
+        $session->save();
 
         if ($this->persistsRankings($session)) {
             $this->applyRankingUpdate($session, $winner, won: true);
             $this->applyRankingUpdate($session, $loser, won: false);
+            $this->assignRanks($session->owner_type, $session->owner_id, $session->list_id);
         }
-
-        $session->save();
     }
 
     public function skip(VotingSession $session, VotableItem $itemA, VotableItem $itemB): void
@@ -165,29 +128,18 @@ class HeadToHeadVotingService implements VotingEngineContract
     {
         $session->status = VotingSession::STATUS_COMPLETED;
         $session->save();
-
-        // Persistent sessions lock the focus item's placement on completion.
-        if ($this->persistsRankings($session) && $session->focus_votable_id !== null) {
-            ItemRanking::query()
-                ->where('owner_type', $session->owner_type)
-                ->where('owner_id', $session->owner_id)
-                ->where('voting_type', $session->voting_type)
-                ->where('votable_type', $session->focus_votable_type)
-                ->where('votable_id', $session->focus_votable_id)
-                ->update(['placement_locked_at' => Carbon::now()]);
-        }
     }
 
-    public function rankings(string $ownerType, int $ownerId, string $votingType): array
+    public function rankings(string $ownerType, int $ownerId, int $listId): array
     {
         /** @var array<int, ItemRanking> $rows */
         $rows = ItemRanking::query()
             ->where('owner_type', $ownerType)
             ->where('owner_id', $ownerId)
-            ->where('voting_type', $votingType)
+            ->where('list_id', $listId)
             // Read the PERSISTED placement (best-first). Rows whose rank has not
-            // been computed yet (legacy data pre-backfill) sort last, falling back
-            // to the live ordering key so the response is still sensibly ordered.
+            // been computed yet sort last, falling back to the live ordering key
+            // so the response is still sensibly ordered.
             ->orderByRaw('global_rank is null')
             ->orderBy('global_rank')
             ->orderByDesc('aggregate_score')
@@ -201,59 +153,21 @@ class HeadToHeadVotingService implements VotingEngineContract
 
     public function sessionProgress(VotingSession $session): array
     {
-        $pool = $this->pool($session);
-        $count = count($pool);
-        $votes = $session->comparisons_made;
+        $count = count($session->items ?? []);
+        $votes = (int) $session->comparisons_made;
 
-        $percent = $this->progress->calculateProgress(
-            votesCast: $votes,
-            groupCount: $count,
-            placementStreak: $session->stable_votes_count ?? 0,
-            candidatesInWindow: $count,
-            isPointWindow: false,
-        );
+        // Generic estimate: fraction of the total possible head-to-head pairs cast.
+        $totalPairs = $count > 1 ? ($count * ($count - 1)) / 2 : 0;
+        $fraction = $totalPairs > 0 ? min(1.0, $votes / $totalPairs) : 1.0;
 
         return [
             'votes_cast' => $votes,
-            'estimated_completion' => round($percent / 100, 4),
-            'progress_percent' => round($percent, 2),
+            'estimated_completion' => round($fraction, 4),
+            'progress_percent' => round($fraction * 100, 2),
             'pool_size' => $count,
-            'system' => $session->system,
-            'voting_type' => $session->voting_type,
-            'is_find_the_best' => $session->is_find_the_best,
-            'champion' => $session->is_find_the_best && $session->champion_votable_id !== null
-                ? ['type' => $session->champion_votable_type, 'id' => $session->champion_votable_id, 'wins' => $session->champion_wins]
-                : null,
+            'voting_method' => $session->method->value,
+            'list_id' => $session->list_id,
         ];
-    }
-
-    // -----------------------------------------------------------------
-    // Find-the-best tournament persistence
-    // -----------------------------------------------------------------
-
-    private function applyFindTheBest(VotingSession $session, VotableItem $winner, VotableItem $loser): void
-    {
-        $wins = $session->group_placements['find_the_best_wins'] ?? [];
-        $wins[$winner->handle()] = ($wins[$winner->handle()] ?? 0) + 1;
-
-        $placements = $session->group_placements ?? [];
-        $placements['find_the_best_wins'] = $wins;
-        $session->group_placements = $placements;
-
-        $isChampion = $session->champion_votable_type === $winner->type
-            && (int) $session->champion_votable_id === $winner->id;
-
-        if ($isChampion) {
-            $session->champion_wins++;
-        } else {
-            $session->champion_votable_type = $winner->type;
-            $session->champion_votable_id = $winner->id;
-            $session->champion_wins = $wins[$winner->handle()];
-        }
-
-        if ($session->win_goal !== null && $session->champion_wins >= $session->win_goal) {
-            $session->status = VotingSession::STATUS_COMPLETED;
-        }
     }
 
     // -----------------------------------------------------------------
@@ -262,9 +176,9 @@ class HeadToHeadVotingService implements VotingEngineContract
 
     /**
      * Seed a ranking row for every candidate in ONE bulk insert, then renumber the
-     * owner + voting_type scope's dense ordinals in ONE ordered read + ONE update.
+     * (owner, list_id) scope's dense ordinals in ONE ordered read + ONE update.
      * Total queries are a small fixed constant regardless of the candidate count
-     * (the previous per-item firstOrCreate + insertOnCreate path was O(N)).
+     * (a per-item firstOrCreate path would be O(N)).
      *
      * A soft-deleted candidate row is restored (its id is the stable votable
      * identity) rather than re-inserted, so the unique index is never violated.
@@ -280,7 +194,7 @@ class HeadToHeadVotingService implements VotingEngineContract
         $table = VotingTables::itemRankings();
         $ownerType = $session->owner_type;
         $ownerId = $session->owner_id;
-        $votingType = $session->voting_type;
+        $listId = $session->list_id;
 
         /** @var array<string, VotableItem> $byHandle */
         $byHandle = [];
@@ -292,7 +206,7 @@ class HeadToHeadVotingService implements VotingEngineContract
         $existing = ItemRanking::withTrashed()
             ->where('owner_type', $ownerType)
             ->where('owner_id', $ownerId)
-            ->where('voting_type', $votingType)
+            ->where('list_id', $listId)
             ->get(['id', 'votable_type', 'votable_id', 'deleted_at']);
 
         $existingHandles = [];
@@ -323,13 +237,11 @@ class HeadToHeadVotingService implements VotingEngineContract
                 'owner_id' => $ownerId,
                 'votable_type' => $item->type,
                 'votable_id' => $item->id,
-                'list_id' => $item->listId,
-                'voting_type' => $votingType,
+                'list_id' => $listId,
                 'wins' => 0,
                 'total_comparisons' => 0,
                 'aggregate_score' => 0,
                 'global_rank' => null,
-                'list_rank' => null,
                 'created_at' => $now,
                 'updated_at' => $now,
             ];
@@ -339,101 +251,64 @@ class HeadToHeadVotingService implements VotingEngineContract
             DB::table($table)->insert($insert);
         }
 
-        // Renumber dense global + per-list ordinals across the whole scope so the
-        // freshly seeded rows get consistent ranks (the invariant the incremental
-        // RankMaintainer relies on). Deterministic by the strict ordering key, so
-        // pre-existing rows keep their ordering.
+        // Renumber dense global ordinals across the whole scope so the freshly
+        // seeded rows get consistent ranks. Deterministic by the strict ordering
+        // key, so pre-existing rows keep their ordering.
         if ($insert !== [] || $restoreIds !== []) {
-            $this->bulkAssignRanks($table, $ownerType, $ownerId, $votingType);
+            $this->assignRanks($ownerType, $ownerId, $listId);
         }
     }
 
     /**
-     * Recompute dense 1..N global_rank (owner + voting_type) and per-list list_rank
-     * in a single ordered read plus a single CASE update. Ordering key matches
-     * {@see RankMaintainer}: aggregate_score DESC, total_comparisons DESC,
-     * votable_id ASC.
+     * Recompute a dense strict 1..N `global_rank` over the (owner, list_id) scope
+     * in a single ordered read plus a single CASE update. Ordering key:
+     * aggregate_score DESC, total_comparisons DESC, votable_id ASC.
      */
-    private function bulkAssignRanks(string $table, string $ownerType, int $ownerId, string $votingType): void
+    private function assignRanks(string $ownerType, int $ownerId, ?int $listId): void
     {
         $rows = ItemRanking::query()
             ->where('owner_type', $ownerType)
             ->where('owner_id', $ownerId)
-            ->where('voting_type', $votingType)
+            ->where('list_id', $listId)
             ->orderByDesc('aggregate_score')
             ->orderByDesc('total_comparisons')
             ->orderBy('votable_id')
-            ->get(['id', 'list_id']);
+            ->get(['id']);
 
         if ($rows->isEmpty()) {
             return;
         }
 
-        $globalRank = [];
-        $i = 0;
-        foreach ($rows as $row) {
-            $globalRank[(int) $row->id] = ++$i;
-        }
-
-        $listCounters = [];
-        $listRank = [];
-        foreach ($rows as $row) {
-            if ($row->list_id === null) {
-                $listRank[(int) $row->id] = null;
-
-                continue;
-            }
-            $listCounters[$row->list_id] = ($listCounters[$row->list_id] ?? 0) + 1;
-            $listRank[(int) $row->id] = $listCounters[$row->list_id];
-        }
+        $ranks = RankAssigner::assignSequential($rows);
 
         // ids come from the DB (integers) so inlining them in the CASE is safe.
-        $globalCase = 'CASE id';
-        foreach ($globalRank as $id => $rank) {
-            $globalCase .= " WHEN {$id} THEN {$rank}";
+        $case = 'CASE id';
+        foreach ($ranks as $id => $rank) {
+            $case .= " WHEN {$id} THEN {$rank}";
         }
-        $globalCase .= ' END';
+        $case .= ' END';
 
-        $listCase = 'CASE id';
-        foreach ($listRank as $id => $rank) {
-            $listCase .= $rank === null ? " WHEN {$id} THEN NULL" : " WHEN {$id} THEN {$rank}";
-        }
-        $listCase .= ' END';
-
-        DB::table($table)
-            ->whereIn('id', array_keys($globalRank))
-            ->update([
-                'global_rank' => DB::raw($globalCase),
-                'list_rank' => DB::raw($listCase),
-            ]);
+        DB::table(VotingTables::itemRankings())
+            ->whereIn('id', array_keys($ranks))
+            ->update(['global_rank' => DB::raw($case)]);
     }
 
     private function ensureRanking(VotingSession $session, VotableItem $item): ItemRanking
     {
-        $ranking = ItemRanking::query()->firstOrCreate(
+        return ItemRanking::query()->firstOrCreate(
             [
                 'owner_type' => $session->owner_type,
                 'owner_id' => $session->owner_id,
                 'votable_type' => $item->type,
                 'votable_id' => $item->id,
-                'voting_type' => $session->voting_type,
+                'list_id' => $session->list_id,
             ],
             [
-                'list_id' => $item->listId,
                 'wins' => 0,
                 'total_comparisons' => 0,
                 'aggregate_score' => 0,
             ],
         );
-
-        // A brand-new row (score 0) is slotted into its correct ordinal so the
-        // scope stays a consistent dense 1..N as candidates are seeded, keeping
-        // the per-vote move a pure band shift (never a full re-sort).
-        if ($ranking->wasRecentlyCreated) {
-            $this->rankMaintainer->insertOnCreate($ranking);
-        }
-
-        return $ranking;
     }
 
     private function applyRankingUpdate(VotingSession $session, VotableItem $item, bool $won): void
@@ -451,25 +326,41 @@ class HeadToHeadVotingService implements VotingEngineContract
         $ranking->total_comparisons++;
         $ranking->aggregate_score = AggregateScoreCalculator::score($ranking->wins, $ranking->total_comparisons);
         $ranking->save();
-
-        // The item's score just changed, so its placement may too: shift it
-        // incrementally to its new ordinal (and renumber only the band it crossed)
-        // in both the global and per-list scopes.
-        $this->rankMaintainer->applyMove($ranking);
     }
 
-    private function clearEphemeralRankings(string $ownerType, int $ownerId, string $votingType): void
+    private function clearRankings(string $ownerType, int $ownerId, ?int $listId): void
     {
         ItemRanking::query()
             ->where('owner_type', $ownerType)
             ->where('owner_id', $ownerId)
-            ->where('voting_type', $votingType)
+            ->where('list_id', $listId)
             ->forceDelete();
     }
 
     // -----------------------------------------------------------------
     // State helpers
     // -----------------------------------------------------------------
+
+    /**
+     * The ledger key for a session: the explicit `list_id` option, else the
+     * candidate items' common list, else null (the owner's default ledger).
+     *
+     * @param  array<string, mixed>  $options
+     * @param  array<int, VotableItem>  $items
+     */
+    private function resolveListId(array $options, array $items): ?int
+    {
+        if (array_key_exists('list_id', $options) && $options['list_id'] !== null) {
+            return (int) $options['list_id'];
+        }
+
+        $listIds = array_values(array_unique(array_map(
+            static fn (VotableItem $i): ?int => $i->listId,
+            $items,
+        )));
+
+        return count($listIds) === 1 && $listIds[0] !== null ? $listIds[0] : null;
+    }
 
     /**
      * Whether this session persists rankings beyond the session. Ephemeral
@@ -479,16 +370,6 @@ class HeadToHeadVotingService implements VotingEngineContract
     private function persistsRankings(VotingSession $session): bool
     {
         return ! (bool) $session->is_ephemeral;
-    }
-
-    /**
-     * @return array<int, VotableItem>
-     */
-    private function pool(VotingSession $session): array
-    {
-        $pool = $session->group_placements['pool'] ?? [];
-
-        return array_map(static fn (array $i): VotableItem => VotableItem::fromArray($i), $pool);
     }
 
     /**
@@ -525,7 +406,6 @@ class HeadToHeadVotingService implements VotingEngineContract
             $ballot->first_shown_votable_type = $firstShown->type;
             $ballot->first_shown_votable_id = $firstShown->id;
         }
-        $ballot->group = $session->current_group;
         $ballot->save();
 
         $position = 0;

@@ -13,7 +13,7 @@ use Polis\Plugin\Voting\Tests\TestCase;
  * Proves the Phase-4 statistic specs are shaped exactly as the polis-laravel
  * statistic engine consumes them: two base `count` stats (count + sum) over the
  * ballot_items base table joined to ballots → voting_sessions, keyed on the
- * session owner (target), dimensioned by the votable + voting_type and filtered
+ * session owner (target), dimensioned by the votable + ledger (list_id) and filtered
  * to decided ballots; plus a derived win-rate ratio whose operands reference the
  * two base stats BY NAME.
  */
@@ -65,7 +65,7 @@ final class VotingStatisticsTest extends TestCase
             );
 
             // Dimensions = the polymorphic votable (type resolved per row) +
-            // the scalar voting_type on the joined session row.
+            // the scalar ledger (list_id) on the joined session row.
             $this->assertSame([
                 [
                     'name' => 'votable',
@@ -74,9 +74,9 @@ final class VotingStatisticsTest extends TestCase
                     'type_column' => 'votable_type',
                 ],
                 [
-                    'name' => 'voting_type',
+                    'name' => 'list_id',
                     'kind' => 'scalar',
-                    'column' => 'vs.voting_type',
+                    'column' => 'vs.list_id',
                 ],
             ], $spec['dimensions']);
 

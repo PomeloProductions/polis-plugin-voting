@@ -10,13 +10,13 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Polis\Plugin\Voting\Services\RankMaintainer;
+use Polis\Plugin\Voting\Contracts\RankingRecalculator;
 
 /**
- * Full-recomputes an owner's persisted item ranks for one voting_type, repairing
- * any drift the incremental per-vote shift may have accumulated.
+ * Full-recomputes an owner's persisted item rankings for one ledger (`list_id`)
+ * from the active ballot ledger, re-deriving tallies and reassigning ranks.
  *
- * {@see ShouldBeUnique} per (owner_type, owner_id, voting_type): a burst of votes
+ * {@see ShouldBeUnique} per (owner_type, owner_id, list_id): a burst of votes
  * enqueues one reconciliation, not one per vote. Dispatch it debounced via
  * {@see dispatchDebounced()} (a short delay + the uniqueness lock), so the single
  * recompute runs once the burst settles. Runs on its own queue (configurable via
@@ -39,29 +39,29 @@ final class ReconcileItemRankingsJob implements ShouldBeUnique, ShouldQueue
     public function __construct(
         public readonly string $ownerType,
         public readonly int $ownerId,
-        public readonly string $votingType,
+        public readonly int $listId,
     ) {
         $this->onQueue($this->resolveQueue());
     }
 
     /**
      * Dispatch debounced: delayed by the configured window so a run of votes for
-     * the same (owner, voting_type) collapses into one recompute once settled.
+     * the same (owner, list_id) collapses into one recompute once settled.
      */
-    public static function dispatchDebounced(string $ownerType, int $ownerId, string $votingType): void
+    public static function dispatchDebounced(string $ownerType, int $ownerId, int $listId): void
     {
-        self::dispatch($ownerType, $ownerId, $votingType)
+        self::dispatch($ownerType, $ownerId, $listId)
             ->delay(now()->addSeconds(self::resolveDelay()));
     }
 
     public function uniqueId(): string
     {
-        return $this->ownerType.'|'.$this->ownerId.'|'.$this->votingType;
+        return $this->ownerType.'|'.$this->ownerId.'|'.$this->listId;
     }
 
-    public function handle(RankMaintainer $maintainer): void
+    public function handle(RankingRecalculator $recalculator): void
     {
-        $maintainer->backfill($this->ownerType, $this->ownerId, $this->votingType);
+        $recalculator->recalculate($this->ownerType, $this->ownerId, $this->listId);
     }
 
     private function resolveQueue(): string

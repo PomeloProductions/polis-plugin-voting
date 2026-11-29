@@ -6,6 +6,7 @@ namespace Polis\Plugin\Voting\Tests\Integration;
 
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
@@ -16,8 +17,11 @@ use Polis\Plugin\Voting\Support\VotableItem;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
 
 /**
- * Integration coverage for the engine against a real DB, exercising the
- * session -> compare -> vote -> ranking flow across ALL THREE systems.
+ * Integration coverage for the generic engine against a real DB, exercising the
+ * session -> compare -> vote -> ranking flow: persistent list ranking, the
+ * cross-list (allow_same_list = false) case and the ephemeral case. All are the
+ * SAME head_to_head mechanism keyed on a ledger (list_id) — the plugin owns no
+ * consumer "systems".
  */
 final class HeadToHeadVotingServiceTest extends ApplicationTestCase
 {
@@ -45,30 +49,39 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
         return $items;
     }
 
-    // ---- LIST_RANKING ------------------------------------------------
+    // ---- Persistent list ranking -------------------------------------
 
-    public function test_list_ranking_persists_session_and_rankings(): void
+    public function test_persists_session_and_rankings(): void
     {
         $items = $this->candidates(4);
 
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $this->assertDatabaseHas((new VotingSession)->getTable(), [
             'id' => $session->id,
-            'voting_type' => 'my_list',
+            'voting_method' => 'head_to_head',
+            'list_id' => 1,
             'status' => 'active',
         ]);
         // Defaults: persistent (not ephemeral), same-list pairs allowed.
         $this->assertFalse((bool) $session->is_ephemeral);
         $this->assertTrue((bool) $session->allow_same_list);
         // A ranking row exists for each candidate (persistent session).
-        $this->assertSame(4, ItemRanking::query()->where('owner_id', 1)->where('voting_type', 'my_list')->count());
+        $this->assertSame(4, ItemRanking::query()->where('owner_id', 1)->where('list_id', 1)->count());
+    }
+
+    public function test_method_defaults_to_head_to_head_for_the_session(): void
+    {
+        $items = $this->candidates(2);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
+
+        $this->assertSame(VotingMethod::HEAD_TO_HEAD, $session->method);
     }
 
     public function test_vote_records_normalized_comparison_and_updates_both_rankings(): void
     {
         $items = $this->candidates(2);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $pair = $this->engine->nextComparison($session);
         $this->assertNotNull($pair);
@@ -106,7 +119,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_winner_order_does_not_change_stored_pair(): void
     {
         $items = $this->candidates(2);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         // Vote with items in one order, then (after force-clear) the other — the
         // stored pair_key (the dedup handle) is identical either way.
@@ -124,7 +137,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_revoting_same_pair_replaces_not_duplicates(): void
     {
         $items = $this->candidates(2);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $this->engine->recordVote($session, $items[0], $items[1]);
         $this->engine->recordVote($session, $items[1], $items[0]);
@@ -138,7 +151,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_aggregate_score_is_win_rate_over_multiple_votes(): void
     {
         $items = $this->candidates(3);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         // item0 beats item1 and item2 -> 2/2 = 1.0.
         $this->engine->recordVote($session, $items[0], $items[1]);
@@ -152,13 +165,13 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_rankings_sorted_best_first(): void
     {
         $items = $this->candidates(3);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $this->engine->recordVote($session, $items[0], $items[1]); // 0 up
         $this->engine->recordVote($session, $items[0], $items[2]); // 0 up
         $this->engine->recordVote($session, $items[1], $items[2]); // 1 up over 2
 
-        $rankings = $this->engine->rankings('user', 1, 'my_list');
+        $rankings = $this->engine->rankings('user', 1, 1);
         $ids = array_map(static fn (ItemRanking $r): int => $r->votable_id, $rankings);
 
         $this->assertSame([$items[0]->id, $items[1]->id, $items[2]->id], $ids);
@@ -167,7 +180,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_next_comparison_never_repeats_a_pair_and_exhausts(): void
     {
         $items = $this->candidates(3); // 3 possible pairs
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $seen = [];
         for ($i = 0; $i < 3; $i++) {
@@ -185,22 +198,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
         $this->assertNull($this->engine->nextComparison($session));
     }
 
-    public function test_complete_locks_focus_placement(): void
-    {
-        $items = $this->candidates(3);
-        $focus = $items[0];
-        $session = $this->engine->startSession(
-            'user', 1, 'my_list', $items, ['focus' => $focus]
-        );
-        $this->engine->recordVote($session, $items[0], $items[1]);
-
-        $this->engine->completeSession($session);
-
-        $ranking = ItemRanking::query()->where('votable_id', $focus->id)->firstOrFail();
-        $this->assertNotNull($ranking->placement_locked_at);
-    }
-
-    // ---- CROSS_LIST --------------------------------------------------
+    // ---- Cross-list (allow_same_list = false) ------------------------
 
     public function test_cross_list_only_pairs_items_from_different_lists(): void
     {
@@ -209,7 +207,10 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
         $listB = $this->candidates(2, listId: 20);
         $items = array_merge($listA, $listB);
 
-        $session = $this->engine->startSession('user', 1, 'top_picks', $items, ['allow_same_list' => false]);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, [
+            'list_id' => 100,
+            'allow_same_list' => false,
+        ]);
 
         // Every offered pair must straddle the two lists.
         for ($i = 0; $i < 4; $i++) {
@@ -229,71 +230,54 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_cross_list_persists_rankings(): void
     {
         $items = array_merge($this->candidates(1, 10), $this->candidates(1, 20));
-        $session = $this->engine->startSession('user', 1, 'top_picks', $items, ['allow_same_list' => false]);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, [
+            'list_id' => 100,
+            'allow_same_list' => false,
+        ]);
 
         $pair = $this->engine->nextComparison($session);
         $this->assertNotNull($pair);
         $this->engine->recordVote($session, $pair[0], $pair[1]);
 
-        $this->assertSame(2, ItemRanking::query()->where('voting_type', 'top_picks')->count());
+        $this->assertSame(2, ItemRanking::query()->where('list_id', 100)->count());
     }
 
-    // ---- DECISION_HELPER ---------------------------------------------
+    // ---- Ephemeral ---------------------------------------------------
 
-    public function test_decision_helper_does_not_persist_rankings(): void
+    public function test_ephemeral_does_not_persist_rankings(): void
     {
         $items = $this->candidates(3);
-        $session = $this->engine->startSession('user', 1, 'what_to_pick', $items, ['ephemeral' => true]);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, [
+            'list_id' => 50,
+            'ephemeral' => true,
+        ]);
 
         $pair = $this->engine->nextComparison($session);
         $this->assertNotNull($pair);
         $this->engine->recordVote($session, $pair[0], $pair[1]);
 
-        // Ephemeral system writes no ranking rows.
-        $this->assertSame(0, ItemRanking::query()->where('voting_type', 'what_to_pick')->count());
+        // Ephemeral session writes no ranking rows.
+        $this->assertSame(0, ItemRanking::query()->where('list_id', 50)->count());
         // But the ballot itself is recorded (session state).
         $this->assertSame(1, Ballot::query()->count());
     }
 
-    public function test_decision_helper_clears_prior_ephemeral_rankings_on_start(): void
+    public function test_ephemeral_clears_prior_ephemeral_rankings_on_start(): void
     {
-        // Seed a stale ephemeral ranking row.
+        // Seed a stale ephemeral ranking row in the ledger.
         ItemRanking::query()->create([
             'owner_type' => 'user', 'owner_id' => 1,
             'votable_type' => Candidate::class, 'votable_id' => 999,
-            'voting_type' => 'what_to_pick', 'wins' => 3, 'total_comparisons' => 3, 'aggregate_score' => 1.0,
+            'list_id' => 50, 'wins' => 3, 'total_comparisons' => 3, 'aggregate_score' => 1.0,
         ]);
 
         $items = $this->candidates(2);
-        $this->engine->startSession('user', 1, 'what_to_pick', $items, ['ephemeral' => true]);
+        $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, [
+            'list_id' => 50,
+            'ephemeral' => true,
+        ]);
 
-        $this->assertSame(0, ItemRanking::query()->where('voting_type', 'what_to_pick')->count());
-    }
-
-    public function test_find_the_best_tournament_completes_at_win_goal(): void
-    {
-        $items = $this->candidates(3);
-        $session = $this->engine->startSession(
-            'user', 1, 'find_best', $items,
-            ['ephemeral' => true, 'is_find_the_best' => true, 'win_goal' => 2]
-        );
-
-        // The initial champion wins twice -> reaches the goal -> completes.
-        for ($i = 0; $i < 5; $i++) {
-            $pair = $this->engine->nextComparison($session);
-            if ($pair === null) {
-                break;
-            }
-            // Champion is always presented; make it win.
-            $champion = new VotableItem((string) $session->champion_votable_type, (int) $session->champion_votable_id);
-            $winner = $pair[0]->equals($champion) ? $pair[0] : $pair[1];
-            $loser = $pair[0]->equals($champion) ? $pair[1] : $pair[0];
-            $this->engine->recordVote($session, $winner, $loser);
-            $session->refresh();
-        }
-
-        $this->assertSame(VotingSession::STATUS_COMPLETED, $session->status);
-        $this->assertGreaterThanOrEqual(2, $session->champion_wins);
+        $this->assertSame(0, ItemRanking::query()->where('list_id', 50)->count());
     }
 
     // ---- Ballot / score model ----------------------------------------
@@ -301,7 +285,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_vote_records_first_shown_and_rank_positions(): void
     {
         $items = $this->candidates(2);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         // items[1] was shown first in the UI; items[0] won.
         $this->engine->recordVote($session, $items[0], $items[1], firstShown: $items[1]);
@@ -322,7 +306,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_skipped_set_records_pair_key_and_is_not_offered_again(): void
     {
         $items = $this->candidates(2);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $pair = $this->engine->nextComparison($session);
         $this->assertNotNull($pair);
@@ -340,7 +324,7 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_voting_a_previously_skipped_set_replaces_the_skip_ballot(): void
     {
         $items = $this->candidates(2);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $this->engine->skip($session, $items[0], $items[1]);
         $this->engine->recordVote($session, $items[0], $items[1]);
@@ -355,13 +339,12 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_winner_is_null_for_an_all_zero_ballot(): void
     {
         $items = $this->candidates(2);
-        $session = $this->engine->startSession('user', 1, 'my_list', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $ballot = Ballot::query()->create([
             'voting_session_id' => $session->id,
             'status' => Ballot::STATUS_DECIDED,
             'pair_key' => collect($items)->map->handle()->sort()->implode('|'),
-            'group' => 1,
         ]);
         foreach ($items as $position => $item) {
             BallotItem::query()->create([
@@ -385,14 +368,13 @@ final class HeadToHeadVotingServiceTest extends ApplicationTestCase
     public function test_n_item_ballot_stores_positional_scores_and_resolves_winner(): void
     {
         $items = $this->candidates(4);
-        $session = $this->engine->startSession('user', 1, 'ranked', $items);
+        $session = $this->engine->startSession('user', 1, VotingMethod::RANKED_CHOICE, $items, ['list_id' => 1]);
 
         $pairKey = collect($items)->map->handle()->sort()->implode('|');
         $ballot = Ballot::query()->create([
             'voting_session_id' => $session->id,
             'status' => Ballot::STATUS_DECIDED,
             'pair_key' => $pairKey,
-            'group' => 1,
         ]);
 
         // First place scores highest; one fractional score to prove decimal(10,6)

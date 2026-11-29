@@ -52,8 +52,8 @@ final class RankAssigner
     /**
      * Assign a STRICT, dense 1..N ordinal to an already sorted sequence: the
      * first row is 1, the next 2, and so on, with NO ties. This is the ordering
-     * the engine persists into `global_rank`/`list_rank` so neighbour shifts are
-     * clean (two adjacent rows never share a slot). Use {@see assignWithTies} for
+     * the engine persists into `global_rank` so the ordering is clean (two
+     * adjacent rows never share a slot). Use {@see assignWithTies} for
      * a display-facing standard-competition ranking instead.
      *
      * @param  iterable<int, object{id: int|string}>  $sortedRankings  Rows pre-sorted best-first.

@@ -6,22 +6,22 @@ namespace Polis\Plugin\Voting\Services;
 
 use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
 use Polis\Plugin\Voting\Models\Ballot;
-use Polis\Plugin\Voting\Models\ItemRanking;
 use Polis\Plugin\Voting\Models\VotingSession;
 use Polis\Plugin\Voting\Support\VotableItem;
 
 /**
- * The package's default ballot creation strategy — the selection logic extracted
- * verbatim from the engine so today's behavior is preserved exactly.
+ * The package's TRIVIAL default ballot creation strategy.
  *
- * It offers the next head-to-head pair using the smart weighting in
- * {@see ScoreProximityWeighting} (score proximity + low-comparison boost + pair
- * freshness), honours a session's focus item, drives the "find the best"
- * king-of-the-hill tournament, and respects the session's `allow_same_list`
- * option (defaulting to ALLOW same-list pairs when the session leaves it unset).
+ * For a head-to-head session it offers a random eligible pair drawn from the
+ * session's pinned items, honouring the session's `allow_same_list` flag (two
+ * items from the same list may be paired only when it is not false), and skipping
+ * any pair already decided or skipped in this session. The session is exhausted
+ * when no new eligible pair remains.
  *
- * A consumer binds its own {@see BallotCreationStrategy} to change the candidate
- * pool, eligibility or arity; the engine persists whatever set this returns.
+ * It is DELIBERATELY minimal: smarter selection (score proximity, exposure
+ * balancing, focus items, tournaments, find-the-best, …) is a CONSUMER concern.
+ * A consumer binds its own {@see BallotCreationStrategy}; the engine persists
+ * whatever set this returns.
  */
 class DefaultBallotCreationStrategy implements BallotCreationStrategy
 {
@@ -36,31 +36,64 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
             return null;
         }
 
-        if ($session->is_find_the_best) {
-            return $this->nextFindTheBestPair($session, $pool);
-        }
-
         $allowSameList = $this->allowsSameListComparisons($session);
         $compared = $this->comparedHandles($session);
 
-        // Build the candidate list respecting the focus item (if any) and the
-        // session's same-list rule.
-        $focus = $this->focusItem($session, $pool);
+        // Enumerate eligible, uncompared pairs and pick one at random. Order
+        // within the pool is shuffled so selection is not positionally biased.
+        $candidates = [];
+        $indices = array_keys($pool);
+        shuffle($indices);
 
-        if ($focus !== null) {
-            $opponent = $this->selectOpponent($session, $focus, $pool, $compared, $allowSameList);
+        foreach ($indices as $i) {
+            foreach ($indices as $j) {
+                if ($j <= $i) {
+                    continue;
+                }
+                $a = $pool[$i];
+                $b = $pool[$j];
 
-            return $opponent !== null ? [$focus, $opponent] : null;
+                if (! $this->isEligiblePair($a, $b, $allowSameList)) {
+                    continue;
+                }
+                if (isset($compared[$this->pairKey($a, $b)])) {
+                    continue;
+                }
+
+                $candidates[] = [$a, $b];
+            }
         }
 
-        // No fixed focus: pick the first uncompared eligible pair by weighting.
-        return $this->selectAnyPair($session, $pool, $compared, $allowSameList);
+        if ($candidates === []) {
+            return null;
+        }
+
+        return $candidates[array_rand($candidates)];
     }
 
     /**
-     * Whether two items from the SAME list may be paired. A session opts out
-     * (e.g. a cross-list prioritization) via `allow_same_list = false`; absent
-     * that, same-list pairs are allowed.
+     * Whether two items may be paired: never the same item, and — when the
+     * session opts out of same-list pairs — never two items from the same list.
+     */
+    protected function isEligiblePair(VotableItem $a, VotableItem $b, bool $allowSameList): bool
+    {
+        if ($a->equals($b)) {
+            return false;
+        }
+
+        if (! $allowSameList
+            && $a->listId !== null
+            && $b->listId !== null
+            && $a->listId === $b->listId) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Same-list pairs are allowed unless the session explicitly set the flag to
+     * false.
      */
     protected function allowsSameListComparisons(VotingSession $session): bool
     {
@@ -68,165 +101,18 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
     }
 
     /**
-     * @param  array<int, VotableItem>  $pool
-     * @param  array<string, true>  $compared
-     * @return array{0: VotableItem, 1: VotableItem}|null
-     */
-    protected function selectAnyPair(VotingSession $session, array $pool, array $compared, bool $allowSameList): ?array
-    {
-        $scores = $this->scoresByHandle($session);
-
-        foreach ($pool as $focus) {
-            $opponent = $this->selectOpponent($session, $focus, $pool, $compared, $allowSameList, $scores);
-            if ($opponent !== null) {
-                return [$focus, $opponent];
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Pick the best opponent for a focus item: eligible, uncompared, weighted by
-     * score proximity + low-comparison boost + pair freshness.
+     * The session's pinned candidate pool.
      *
-     * @param  array<int, VotableItem>  $pool
-     * @param  array<string, true>  $compared
-     * @param  array<string, float>|null  $scores
-     */
-    protected function selectOpponent(
-        VotingSession $session,
-        VotableItem $focus,
-        array $pool,
-        array $compared,
-        bool $allowSameList,
-        ?array $scores = null
-    ): ?VotableItem {
-        $scores ??= $this->scoresByHandle($session);
-        $counts = $this->comparisonCountsByHandle($session);
-
-        $focusScore = $scores[$focus->handle()] ?? 0.0;
-        $minComparisons = $counts === [] ? 0 : (int) min($counts);
-        $maxComparisons = $counts === [] ? 0 : (int) max($counts);
-
-        $weights = [];
-        $candidates = [];
-
-        foreach ($pool as $candidate) {
-            if ($candidate->equals($focus)) {
-                continue;
-            }
-            // Same-list pairs are forbidden when the session opts out.
-            if (! $allowSameList
-                && $candidate->listId !== null
-                && $focus->listId !== null
-                && $candidate->listId === $focus->listId) {
-                continue;
-            }
-            // Consumer-defined pair eligibility (e.g. "never pair two releases of
-            // the same game"). Default: all pairs eligible.
-            if (! $this->isEligiblePair($session, $focus, $candidate)) {
-                continue;
-            }
-            $pairKey = $this->pairKey($focus, $candidate);
-            if (isset($compared[$pairKey])) {
-                continue;
-            }
-
-            $candidateScore = $scores[$candidate->handle()] ?? 0.0;
-            $candidateComparisons = $counts[$candidate->handle()] ?? 0;
-
-            $weight = ScoreProximityWeighting::proximityWeight($focusScore, $candidateScore)
-                * ScoreProximityWeighting::lowComparisonBoost($candidateComparisons, $minComparisons, $maxComparisons)
-                * ScoreProximityWeighting::pairFreshnessWeight(
-                    ($counts[$focus->handle()] ?? 0) + $candidateComparisons
-                );
-
-            $idx = count($candidates);
-            $candidates[$idx] = $candidate;
-            $weights[$idx] = $weight;
-        }
-
-        if ($candidates === []) {
-            return null;
-        }
-
-        $total = array_sum($weights);
-        // Deterministic midpoint draw keeps selection reproducible/testable while
-        // still honouring the weights (highest-weighted bucket wins the midpoint).
-        $pick = ScoreProximityWeighting::pickByCumulativeWeight($weights, $total / 2);
-
-        return $pick === null ? null : $candidates[$pick];
-    }
-
-    /**
-     * @param  array<int, VotableItem>  $pool
-     * @return array{0: VotableItem, 1: VotableItem}|null
-     */
-    protected function nextFindTheBestPair(VotingSession $session, array $pool): ?array
-    {
-        if ($session->champion_votable_id === null) {
-            return null;
-        }
-        $champion = new VotableItem((string) $session->champion_votable_type, (int) $session->champion_votable_id);
-
-        $compared = $this->comparedHandles($session);
-        foreach ($pool as $candidate) {
-            if ($candidate->equals($champion)) {
-                continue;
-            }
-            if (! $this->isEligiblePair($session, $champion, $candidate)) {
-                continue;
-            }
-            if (! isset($compared[$this->pairKey($champion, $candidate)])) {
-                return [$champion, $candidate];
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Consumer seam: whether two votables may appear on the same ballot together,
-     * beyond the generic same-list rule. The shipped engine imposes no extra
-     * restriction; a consumer strategy overrides this to express domain rules
-     * (e.g. HSC never pits two releases of the SAME game against each other).
-     */
-    protected function isEligiblePair(VotingSession $session, VotableItem $a, VotableItem $b): bool
-    {
-        return true;
-    }
-
-    // -----------------------------------------------------------------
-    // State reads
-    // -----------------------------------------------------------------
-
-    /**
      * @return array<int, VotableItem>
      */
     protected function pool(VotingSession $session): array
     {
-        $pool = $session->group_placements['pool'] ?? [];
+        $pool = $session->items ?? [];
 
-        return array_map(static fn (array $i): VotableItem => VotableItem::fromArray($i), $pool);
-    }
-
-    /**
-     * @param  array<int, VotableItem>  $pool
-     */
-    protected function focusItem(VotingSession $session, array $pool): ?VotableItem
-    {
-        if ($session->focus_votable_id === null) {
-            return null;
-        }
-        $focus = new VotableItem((string) $session->focus_votable_type, (int) $session->focus_votable_id);
-        foreach ($pool as $item) {
-            if ($item->equals($focus)) {
-                return $item;
-            }
-        }
-
-        return $focus;
+        return array_values(array_map(
+            static fn (array $i): VotableItem => VotableItem::fromArray($i),
+            $pool,
+        ));
     }
 
     /**
@@ -247,44 +133,6 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
         }
 
         return $compared;
-    }
-
-    /**
-     * @return array<string, float>
-     */
-    protected function scoresByHandle(VotingSession $session): array
-    {
-        $rows = ItemRanking::query()
-            ->where('owner_type', $session->owner_type)
-            ->where('owner_id', $session->owner_id)
-            ->where('voting_type', $session->voting_type)
-            ->get(['votable_type', 'votable_id', 'aggregate_score']);
-
-        $scores = [];
-        foreach ($rows as $row) {
-            $scores[$row->votable_type.'#'.$row->votable_id] = (float) $row->aggregate_score;
-        }
-
-        return $scores;
-    }
-
-    /**
-     * @return array<string, int>
-     */
-    protected function comparisonCountsByHandle(VotingSession $session): array
-    {
-        $rows = ItemRanking::query()
-            ->where('owner_type', $session->owner_type)
-            ->where('owner_id', $session->owner_id)
-            ->where('voting_type', $session->voting_type)
-            ->get(['votable_type', 'votable_id', 'total_comparisons']);
-
-        $counts = [];
-        foreach ($rows as $row) {
-            $counts[$row->votable_type.'#'.$row->votable_id] = (int) $row->total_comparisons;
-        }
-
-        return $counts;
     }
 
     /**

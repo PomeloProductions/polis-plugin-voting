@@ -6,6 +6,7 @@ namespace Polis\Plugin\Voting\Tests\Feature;
 
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
 use Polis\Plugin\Voting\Support\VotableItem;
 use Polis\Plugin\Voting\Tests\Application\ApplicationTestCase;
@@ -29,7 +30,7 @@ final class VotingSessionNextTest extends ApplicationTestCase
             $items[] = new VotableItem(Candidate::class, $c->id);
         }
         $this->sessionId = (new HeadToHeadVotingService)
-            ->startSession('user', 1, 'my_list', $items)->id;
+            ->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1])->id;
     }
 
     public function test_returns_next_comparison(): void

@@ -7,6 +7,7 @@ namespace Polis\Plugin\Voting\Tests\Integration;
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\VotingSession;
 use Polis\Plugin\Voting\Services\DefaultBallotCreationStrategy;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
@@ -57,7 +58,7 @@ final class BallotCreationStrategyTest extends ApplicationTestCase
 
         // Engine resolved through the container picks up the bound strategy.
         $engine = $this->app->make(HeadToHeadVotingService::class);
-        $session = $engine->startSession('user', 1, 'picks', [$c, $a, $b]);
+        $session = $engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, [$c, $a, $b], ['list_id' => 1]);
 
         $pair = $engine->nextComparison($session);
 
@@ -77,7 +78,7 @@ final class BallotCreationStrategyTest extends ApplicationTestCase
         // uncompared pair drawn from the session pool.
         $items = $this->candidates(3);
         $engine = $this->app->make(HeadToHeadVotingService::class);
-        $session = $engine->startSession('user', 1, 'picks', $items);
+        $session = $engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, $items, ['list_id' => 1]);
 
         $pair = $engine->nextComparison($session);
 

@@ -60,7 +60,7 @@ final class VotingStatisticsRecalculator
         if ($winRate instanceof Model) {
             // Derived cells are produced from the operand cells just written
             // above (sparse: only where operands exist), so the win-rate lands
-            // for exactly the (owner, votable, voting_type) cells that have
+            // for exactly the (owner, votable, list_id) cells that have
             // decided participation.
             $this->derived->recompute($winRate);
         }

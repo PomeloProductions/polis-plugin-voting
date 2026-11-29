@@ -7,6 +7,7 @@ namespace Polis\Plugin\Voting\Tests\Integration;
 use App\Models\Candidate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Polis\Plugin\Voting\Contracts\RankingRecalculator;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\Ballot;
 use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
@@ -81,7 +82,7 @@ final class RecalculateItemRankingsTest extends ApplicationTestCase
         $vb = new VotableItem(Candidate::class, $b->id);
         $vc = new VotableItem(Candidate::class, $c->id);
 
-        $session = $this->engine->startSession('user', 1, 'my_list', [$va, $vb, $vc]);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, [$va, $vb, $vc], ['list_id' => 1]);
         $this->engine->recordVote($session, $va, $vb);
         $this->engine->recordVote($session, $va, $vc);
         $this->engine->recordVote($session, $vb, $vc);
@@ -99,7 +100,7 @@ final class RecalculateItemRankingsTest extends ApplicationTestCase
         // Recompute via the container-bound contract (proves the binding resolves).
         $resolved = $this->app->make(RankingRecalculator::class);
         $this->assertInstanceOf(RecalculateItemRankings::class, $resolved);
-        $resolved->recalculate('user', 1, 'my_list');
+        $resolved->recalculate('user', 1, 1);
 
         // Only the A-B ballot counts now: A 1/1, B 0/1, C drops to a zero row.
         $this->assertSame(['wins' => 1, 'total' => 1, 'score' => 1.0], $this->tally($a->id));
@@ -122,19 +123,19 @@ final class RecalculateItemRankingsTest extends ApplicationTestCase
         $vb = new VotableItem(Candidate::class, $b->id);
         $vc = new VotableItem(Candidate::class, $c->id);
 
-        $session = $this->engine->startSession('user', 1, 'my_list', [$va, $vb, $vc]);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, [$va, $vb, $vc], ['list_id' => 1]);
         $this->engine->recordVote($session, $va, $vb);
         $this->engine->recordVote($session, $va, $vc);
         $this->engine->recordVote($session, $vb, $vc);
 
         $this->softDeleteBallotsInvolving($c->id);
-        $this->recalculator->recalculate('user', 1, 'my_list');
+        $this->recalculator->recalculate('user', 1, 1);
         $this->assertSame(['wins' => 1, 'total' => 1, 'score' => 1.0], $this->tally($a->id));
         $this->assertSame(['wins' => 0, 'total' => 0, 'score' => 0.0], $this->tally($c->id));
 
         // C returns: restore its ballots, recompute — the full baseline is back.
         Ballot::onlyTrashed()->restore();
-        $this->recalculator->recalculate('user', 1, 'my_list');
+        $this->recalculator->recalculate('user', 1, 1);
 
         $this->assertSame(['wins' => 2, 'total' => 2, 'score' => 1.0], $this->tally($a->id));
         $this->assertSame(['wins' => 1, 'total' => 2, 'score' => 0.5], $this->tally($b->id));
@@ -149,10 +150,10 @@ final class RecalculateItemRankingsTest extends ApplicationTestCase
         $va = new VotableItem(Candidate::class, $a->id);
         $vb = new VotableItem(Candidate::class, $b->id);
 
-        $session = $this->engine->startSession('user', 1, 'my_list', [$va, $vb]);
+        $session = $this->engine->startSession('user', 1, VotingMethod::HEAD_TO_HEAD, [$va, $vb], ['list_id' => 1]);
         $this->engine->skip($session, $va, $vb);
 
-        $this->recalculator->recalculate('user', 1, 'my_list');
+        $this->recalculator->recalculate('user', 1, 1);
 
         // A skip records a ballot but no decision, so it contributes nothing.
         $this->assertSame(['wins' => 0, 'total' => 0, 'score' => 0.0], $this->tally($a->id));

@@ -4,55 +4,34 @@ declare(strict_types=1);
 
 namespace Polis\Plugin\Voting\Models;
 
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Support\VotingTables;
 
 /**
- * A single voting pass for one owner. Entity-agnostic.
+ * A single voting pass for one owner — the GENERIC core only. Entity-agnostic.
  *
- * `voting_type` (the consumer category) is required at creation. `system` is an
- * OPTIONAL consumer-defined metadata label (the engine never branches on it);
- * the engine's only behavioral switches are the plain flags `is_ephemeral`
- * (don't persist rankings) and `allow_same_list` (read by the ballot strategy).
+ * The plugin provides raw voting data and does not interpret it, so a session is
+ * just: an owner, the `list_id` being voted on (also the ranking ledger key), the
+ * `voting_method` (how ballots are shown / answered), status, and two plain flags
+ * (`is_ephemeral`, `allow_same_list`). How ballots are selected and how results are
+ * interpreted (focus, groups, champions, find-the-best, …) are CONSUMER concerns and
+ * live in the consumer's own state.
  *
  * @property int $id
  * @property int $owner_id
  * @property string $owner_type
- * @property string|null $system
+ * @property int|null $list_id
+ * @property string $voting_method
+ * @property string $status
  * @property bool|null $is_ephemeral
  * @property bool|null $allow_same_list
- * @property string $voting_type
- * @property string $status
- * @property int|null $focus_votable_id
- * @property string|null $focus_votable_type
- * @property int|null $list_id
- * @property bool $subset_only
- * @property bool $is_comprehensive
- * @property bool $is_revote
  * @property int $comparisons_made
- * @property int $current_priority
- * @property int $consecutive_wins
- * @property int|null $current_focus_votable_id
- * @property string|null $current_focus_votable_type
- * @property int|null $last_winner_id
- * @property string|null $last_winner_type
- * @property bool|null $last_opponent_higher_rated
- * @property int $current_group
- * @property int $group_votes_count
- * @property int|null $group_start_placement
- * @property int|null $last_placement
- * @property int $stable_votes_count
- * @property array<string, mixed>|null $group_placements
- * @property array<string, mixed>|null $group_stability
- * @property array<int, mixed>|null $score_changes
- * @property bool $is_find_the_best
- * @property int|null $champion_votable_id
- * @property string|null $champion_votable_type
- * @property int $champion_wins
- * @property int|null $win_goal
+ * @property array<int, array{type: string, id: int, list_id: int|null}>|null $items
  */
 class VotingSession extends Model
 {
@@ -67,26 +46,11 @@ class VotingSession extends Model
     protected $guarded = ['id'];
 
     protected $casts = [
+        'list_id' => 'integer',
         'is_ephemeral' => 'boolean',
         'allow_same_list' => 'boolean',
-        'subset_only' => 'boolean',
-        'is_comprehensive' => 'boolean',
-        'is_revote' => 'boolean',
         'comparisons_made' => 'integer',
-        'current_priority' => 'integer',
-        'consecutive_wins' => 'integer',
-        'last_opponent_higher_rated' => 'boolean',
-        'current_group' => 'integer',
-        'group_votes_count' => 'integer',
-        'group_start_placement' => 'integer',
-        'last_placement' => 'integer',
-        'stable_votes_count' => 'integer',
-        'group_placements' => 'array',
-        'group_stability' => 'array',
-        'score_changes' => 'array',
-        'is_find_the_best' => 'boolean',
-        'champion_wins' => 'integer',
-        'win_goal' => 'integer',
+        'items' => 'array',
     ];
 
     public function getTable(): string
@@ -99,14 +63,20 @@ class VotingSession extends Model
         return $this->status === self::STATUS_ACTIVE;
     }
 
+    /**
+     * The voting method as its enum, defaulting to head-to-head for legacy rows.
+     */
+    protected function method(): Attribute
+    {
+        return Attribute::make(
+            get: fn (): VotingMethod => VotingMethod::tryFrom((string) $this->voting_method)
+                ?? VotingMethod::HEAD_TO_HEAD,
+        );
+    }
+
     public function owner(): MorphTo
     {
         return $this->morphTo();
-    }
-
-    public function focusVotable(): MorphTo
-    {
-        return $this->morphTo('focus_votable');
     }
 
     public function ballots(): HasMany

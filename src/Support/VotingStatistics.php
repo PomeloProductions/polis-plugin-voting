@@ -31,8 +31,8 @@ use Polis\Services\Statistic\MultiDimensionalAggregationService;
  *                  primary-target binding with the owner's morph alias as the
  *                  literal type (see config `plugin.voting.defaults.statistics.owner_type`);
  *   - dimensions = the votable (ballot_items.votable_type/votable_id — an entity
- *                  axis resolved per-row from the type column) + the voting_type
- *                  (voting_sessions.voting_type — a scalar axis);
+ *                  axis resolved per-row from the type column) + the ledger
+ *                  (voting_sessions.list_id — a scalar axis);
  *   - filter     = only DECIDED ballots (ballots.status = 'decided'), a plain
  *                  `=` filter on the joined status column.
  *
@@ -88,8 +88,8 @@ final class VotingStatistics
         ];
 
         // votable = the entity being voted on (polymorphic, type resolved per
-        // row from votable_type); voting_type = the consumer category (scalar on
-        // the joined session row).
+        // row from votable_type); list_id = the ledger scope (scalar on the
+        // joined session row).
         $dimensions = [
             [
                 'name' => 'votable',
@@ -98,9 +98,9 @@ final class VotingStatistics
                 'type_column' => 'votable_type',
             ],
             [
-                'name' => 'voting_type',
+                'name' => 'list_id',
                 'kind' => 'scalar',
-                'column' => 'vs.voting_type',
+                'column' => 'vs.list_id',
             ],
         ];
 
