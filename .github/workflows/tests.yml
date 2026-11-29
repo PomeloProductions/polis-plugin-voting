@@ -57,9 +57,7 @@ jobs:
     name: PHPUnit (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
     needs: changes
-    if: >-
-      (needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true')
-      && github.event.pull_request.draft == false
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.workflows == 'true'
     timeout-minutes: 15
 
     strategy:
