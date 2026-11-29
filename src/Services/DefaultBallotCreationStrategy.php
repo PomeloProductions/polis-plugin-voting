@@ -62,7 +62,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
      * (e.g. a cross-list prioritization) via `allow_same_list = false`; absent
      * that, same-list pairs are allowed.
      */
-    private function allowsSameListComparisons(VotingSession $session): bool
+    protected function allowsSameListComparisons(VotingSession $session): bool
     {
         return $session->allow_same_list ?? true;
     }
@@ -72,7 +72,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
      * @param  array<string, true>  $compared
      * @return array{0: VotableItem, 1: VotableItem}|null
      */
-    private function selectAnyPair(VotingSession $session, array $pool, array $compared, bool $allowSameList): ?array
+    protected function selectAnyPair(VotingSession $session, array $pool, array $compared, bool $allowSameList): ?array
     {
         $scores = $this->scoresByHandle($session);
 
@@ -94,7 +94,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
      * @param  array<string, true>  $compared
      * @param  array<string, float>|null  $scores
      */
-    private function selectOpponent(
+    protected function selectOpponent(
         VotingSession $session,
         VotableItem $focus,
         array $pool,
@@ -121,6 +121,11 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
                 && $candidate->listId !== null
                 && $focus->listId !== null
                 && $candidate->listId === $focus->listId) {
+                continue;
+            }
+            // Consumer-defined pair eligibility (e.g. "never pair two releases of
+            // the same game"). Default: all pairs eligible.
+            if (! $this->isEligiblePair($session, $focus, $candidate)) {
                 continue;
             }
             $pairKey = $this->pairKey($focus, $candidate);
@@ -158,7 +163,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
      * @param  array<int, VotableItem>  $pool
      * @return array{0: VotableItem, 1: VotableItem}|null
      */
-    private function nextFindTheBestPair(VotingSession $session, array $pool): ?array
+    protected function nextFindTheBestPair(VotingSession $session, array $pool): ?array
     {
         if ($session->champion_votable_id === null) {
             return null;
@@ -170,12 +175,26 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
             if ($candidate->equals($champion)) {
                 continue;
             }
+            if (! $this->isEligiblePair($session, $champion, $candidate)) {
+                continue;
+            }
             if (! isset($compared[$this->pairKey($champion, $candidate)])) {
                 return [$champion, $candidate];
             }
         }
 
         return null;
+    }
+
+    /**
+     * Consumer seam: whether two votables may appear on the same ballot together,
+     * beyond the generic same-list rule. The shipped engine imposes no extra
+     * restriction; a consumer strategy overrides this to express domain rules
+     * (e.g. HSC never pits two releases of the SAME game against each other).
+     */
+    protected function isEligiblePair(VotingSession $session, VotableItem $a, VotableItem $b): bool
+    {
+        return true;
     }
 
     // -----------------------------------------------------------------
@@ -185,7 +204,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
     /**
      * @return array<int, VotableItem>
      */
-    private function pool(VotingSession $session): array
+    protected function pool(VotingSession $session): array
     {
         $pool = $session->group_placements['pool'] ?? [];
 
@@ -195,7 +214,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
     /**
      * @param  array<int, VotableItem>  $pool
      */
-    private function focusItem(VotingSession $session, array $pool): ?VotableItem
+    protected function focusItem(VotingSession $session, array $pool): ?VotableItem
     {
         if ($session->focus_votable_id === null) {
             return null;
@@ -217,7 +236,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
      *
      * @return array<string, true>
      */
-    private function comparedHandles(VotingSession $session): array
+    protected function comparedHandles(VotingSession $session): array
     {
         $rows = Ballot::query()->where('voting_session_id', $session->id)->get(['pair_key']);
         $compared = [];
@@ -233,7 +252,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
     /**
      * @return array<string, float>
      */
-    private function scoresByHandle(VotingSession $session): array
+    protected function scoresByHandle(VotingSession $session): array
     {
         $rows = ItemRanking::query()
             ->where('owner_type', $session->owner_type)
@@ -252,7 +271,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
     /**
      * @return array<string, int>
      */
-    private function comparisonCountsByHandle(VotingSession $session): array
+    protected function comparisonCountsByHandle(VotingSession $session): array
     {
         $rows = ItemRanking::query()
             ->where('owner_type', $session->owner_type)
@@ -271,7 +290,7 @@ class DefaultBallotCreationStrategy implements BallotCreationStrategy
     /**
      * Order-independent pair_key across the SET of polymorphic votables.
      */
-    private function pairKey(VotableItem ...$items): string
+    protected function pairKey(VotableItem ...$items): string
     {
         return ComparisonPairKey::forVotables(...$items);
     }

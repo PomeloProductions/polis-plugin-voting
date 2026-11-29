@@ -33,6 +33,7 @@ use Polis\Plugin\Voting\Support\VotingTables;
  * @property Carbon|null $placement_locked_at
  * @property Carbon|null $first_compared_at
  * @property Carbon|null $last_compared_at
+ * @property Carbon|null $deleted_at
  */
 class ItemRanking extends Model
 {

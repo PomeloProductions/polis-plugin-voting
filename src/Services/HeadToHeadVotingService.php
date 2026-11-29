@@ -6,6 +6,7 @@ namespace Polis\Plugin\Voting\Services;
 
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Models\Ballot;
@@ -13,6 +14,7 @@ use Polis\Plugin\Voting\Models\BallotItem;
 use Polis\Plugin\Voting\Models\ItemRanking;
 use Polis\Plugin\Voting\Models\VotingSession;
 use Polis\Plugin\Voting\Support\VotableItem;
+use Polis\Plugin\Voting\Support\VotingTables;
 
 /**
  * Entity-agnostic head-to-head (pairwise) voting engine.
@@ -100,11 +102,11 @@ class HeadToHeadVotingService implements VotingEngineContract
         $session->save();
 
         // Persistent sessions ensure a ranking row exists for every candidate so
-        // tallies have somewhere to land.
+        // tallies have somewhere to land. Seeded in a BULK upsert (not a per-item
+        // firstOrCreate) so the query count is invariant w.r.t. the candidate
+        // count — a session start over a large library must not be O(N) in queries.
         if (! $isEphemeral) {
-            foreach ($items as $item) {
-                $this->ensureRanking($session, $item);
-            }
+            $this->bulkSeedRankings($session, $items);
         }
 
         return $session;
@@ -257,6 +259,154 @@ class HeadToHeadVotingService implements VotingEngineContract
     // -----------------------------------------------------------------
     // Ranking persistence
     // -----------------------------------------------------------------
+
+    /**
+     * Seed a ranking row for every candidate in ONE bulk insert, then renumber the
+     * owner + voting_type scope's dense ordinals in ONE ordered read + ONE update.
+     * Total queries are a small fixed constant regardless of the candidate count
+     * (the previous per-item firstOrCreate + insertOnCreate path was O(N)).
+     *
+     * A soft-deleted candidate row is restored (its id is the stable votable
+     * identity) rather than re-inserted, so the unique index is never violated.
+     *
+     * @param  array<int, VotableItem>  $items
+     */
+    private function bulkSeedRankings(VotingSession $session, array $items): void
+    {
+        if ($items === []) {
+            return;
+        }
+
+        $table = VotingTables::itemRankings();
+        $ownerType = $session->owner_type;
+        $ownerId = $session->owner_id;
+        $votingType = $session->voting_type;
+
+        /** @var array<string, VotableItem> $byHandle */
+        $byHandle = [];
+        foreach ($items as $item) {
+            $byHandle[$item->type.'#'.$item->id] = $item;
+        }
+
+        // Existing rows (including trashed) among the candidate set — one query.
+        $existing = ItemRanking::withTrashed()
+            ->where('owner_type', $ownerType)
+            ->where('owner_id', $ownerId)
+            ->where('voting_type', $votingType)
+            ->get(['id', 'votable_type', 'votable_id', 'deleted_at']);
+
+        $existingHandles = [];
+        $restoreIds = [];
+        foreach ($existing as $row) {
+            $handle = $row->votable_type.'#'.$row->votable_id;
+            if (! isset($byHandle[$handle])) {
+                continue;
+            }
+            $existingHandles[$handle] = true;
+            if ($row->deleted_at !== null) {
+                $restoreIds[] = $row->id;
+            }
+        }
+
+        if ($restoreIds !== []) {
+            ItemRanking::withTrashed()->whereIn('id', $restoreIds)->update(['deleted_at' => null]);
+        }
+
+        $now = Carbon::now();
+        $insert = [];
+        foreach ($byHandle as $handle => $item) {
+            if (isset($existingHandles[$handle])) {
+                continue;
+            }
+            $insert[] = [
+                'owner_type' => $ownerType,
+                'owner_id' => $ownerId,
+                'votable_type' => $item->type,
+                'votable_id' => $item->id,
+                'list_id' => $item->listId,
+                'voting_type' => $votingType,
+                'wins' => 0,
+                'total_comparisons' => 0,
+                'aggregate_score' => 0,
+                'global_rank' => null,
+                'list_rank' => null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+        }
+
+        if ($insert !== []) {
+            DB::table($table)->insert($insert);
+        }
+
+        // Renumber dense global + per-list ordinals across the whole scope so the
+        // freshly seeded rows get consistent ranks (the invariant the incremental
+        // RankMaintainer relies on). Deterministic by the strict ordering key, so
+        // pre-existing rows keep their ordering.
+        if ($insert !== [] || $restoreIds !== []) {
+            $this->bulkAssignRanks($table, $ownerType, $ownerId, $votingType);
+        }
+    }
+
+    /**
+     * Recompute dense 1..N global_rank (owner + voting_type) and per-list list_rank
+     * in a single ordered read plus a single CASE update. Ordering key matches
+     * {@see RankMaintainer}: aggregate_score DESC, total_comparisons DESC,
+     * votable_id ASC.
+     */
+    private function bulkAssignRanks(string $table, string $ownerType, int $ownerId, string $votingType): void
+    {
+        $rows = ItemRanking::query()
+            ->where('owner_type', $ownerType)
+            ->where('owner_id', $ownerId)
+            ->where('voting_type', $votingType)
+            ->orderByDesc('aggregate_score')
+            ->orderByDesc('total_comparisons')
+            ->orderBy('votable_id')
+            ->get(['id', 'list_id']);
+
+        if ($rows->isEmpty()) {
+            return;
+        }
+
+        $globalRank = [];
+        $i = 0;
+        foreach ($rows as $row) {
+            $globalRank[(int) $row->id] = ++$i;
+        }
+
+        $listCounters = [];
+        $listRank = [];
+        foreach ($rows as $row) {
+            if ($row->list_id === null) {
+                $listRank[(int) $row->id] = null;
+
+                continue;
+            }
+            $listCounters[$row->list_id] = ($listCounters[$row->list_id] ?? 0) + 1;
+            $listRank[(int) $row->id] = $listCounters[$row->list_id];
+        }
+
+        // ids come from the DB (integers) so inlining them in the CASE is safe.
+        $globalCase = 'CASE id';
+        foreach ($globalRank as $id => $rank) {
+            $globalCase .= " WHEN {$id} THEN {$rank}";
+        }
+        $globalCase .= ' END';
+
+        $listCase = 'CASE id';
+        foreach ($listRank as $id => $rank) {
+            $listCase .= $rank === null ? " WHEN {$id} THEN NULL" : " WHEN {$id} THEN {$rank}";
+        }
+        $listCase .= ' END';
+
+        DB::table($table)
+            ->whereIn('id', array_keys($globalRank))
+            ->update([
+                'global_rank' => DB::raw($globalCase),
+                'list_rank' => DB::raw($listCase),
+            ]);
+    }
 
     private function ensureRanking(VotingSession $session, VotableItem $item): ItemRanking
     {
