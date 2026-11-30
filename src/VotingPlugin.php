@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace Polis\Plugin\Voting;
 
+use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
+use Polis\Plugin\Voting\Contracts\RankingRecalculator;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
+use Polis\Plugin\Voting\Services\DefaultBallotCreationStrategy;
 use Polis\Plugin\Voting\Services\HeadToHeadVotingService;
+use Polis\Plugin\Voting\Services\RecalculateItemRankings;
+use Polis\Plugin\Voting\Support\VotingStatistics;
 use Polis\Plugins\PluginContract;
 use Polis\Plugins\PluginManager;
 use Polis\Plugins\PluginRegistrar;
@@ -18,17 +23,12 @@ use Polis\Plugins\PluginRegistrar;
  * {@see register()} once and applies the declared capabilities. No provider
  * hand-wiring is required.
  *
- * This plugin contributes a self-contained, ENTITY-AGNOSTIC head-to-head
- * (pairwise) ranking engine. It implements ONE comparison mechanism that
- * powers THREE user-selectable systems, chosen per session via a REQUIRED
- * `voting_type` + `system`:
- *
- *  1. LIST_RANKING          — persistent pairwise ranking of items within one
- *                             list; same-list comparisons allowed.
- *  2. CROSS_LIST            — rank the top items ACROSS lists; only cross-list
- *                             comparisons; depends on list-ranking scores.
- *  3. DECISION_HELPER       — ephemeral "what to pick" ranking, cleared each
- *                             session.
+ * This plugin contributes a self-contained, ENTITY-AGNOSTIC voting engine that
+ * provides only RAW voting data. Its single "type" concept is the voting METHOD
+ * (how a ballot is displayed and answered — head_to_head / ranked_choice /
+ * multiple_choice); rankings are scoped by the ledger key `list_id`. WHICH items
+ * form a ballot and how results are interpreted are CONSUMER concerns (the bound
+ * {@see BallotCreationStrategy} and the consumer's own state).
  *
  * The engine knows nothing about the domain of the things it ranks: an item is
  * identified by a generic polymorphic pair `(votable_type, votable_id)` and an
@@ -65,9 +65,7 @@ final class VotingPlugin implements PluginContract
             'migrations',
             'bindings',
             'config',
-            'system:list_ranking',
-            'system:cross_list',
-            'system:decision_helper',
+            'statistics',
         ];
     }
 
@@ -80,12 +78,29 @@ final class VotingPlugin implements PluginContract
                     \App\Services\Voting\HeadToHeadVotingService::class,
                     HeadToHeadVotingService::class,
                 ],
+                // Ballot creation is the consumer's seam: a consumer binds its
+                // own candidate-pool/eligibility/arity strategy (App\...), else
+                // the package default (a trivial random eligible pair).
+                BallotCreationStrategy::class => [
+                    \App\Services\Voting\DefaultBallotCreationStrategy::class,
+                    DefaultBallotCreationStrategy::class,
+                ],
+                // Recompute-from-ballots service (drop-while-out etc.): a consumer
+                // may override it (App\...), else the package implementation.
+                RankingRecalculator::class => [
+                    \App\Services\Voting\RecalculateItemRankings::class,
+                    RecalculateItemRankings::class,
+                ],
             ])
             ->migrations(dirname(__DIR__).'/database/migrations')
             ->routes(dirname(__DIR__).'/routes/voting.php', [
                 'prefix' => 'voting',
                 'middleware' => 'api-v1',
             ])
-            ->config('defaults', require dirname(__DIR__).'/config/voting.php');
+            ->config('defaults', require dirname(__DIR__).'/config/voting.php')
+            // Phase 4: declare the voting tallies as polis-laravel Statistics so
+            // the statistic engine computes them (generic + consumer-dimensionable).
+            // The item_rankings columns remain as a fast per-item cache.
+            ->statistics(VotingStatistics::specs());
     }
 }

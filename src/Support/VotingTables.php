@@ -17,7 +17,9 @@ final class VotingTables
 {
     public const SESSIONS = 'voting_sessions';
 
-    public const COMPARISONS = 'voting_comparisons';
+    public const BALLOTS = 'ballots';
+
+    public const BALLOT_ITEMS = 'ballot_items';
 
     public const ITEM_RANKINGS = 'item_rankings';
 
@@ -40,9 +42,14 @@ final class VotingTables
         return self::prefix().self::SESSIONS;
     }
 
-    public static function comparisons(): string
+    public static function ballots(): string
     {
-        return self::prefix().self::COMPARISONS;
+        return self::prefix().self::BALLOTS;
+    }
+
+    public static function ballotItems(): string
+    {
+        return self::prefix().self::BALLOT_ITEMS;
     }
 
     public static function itemRankings(): string
