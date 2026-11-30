@@ -56,4 +56,24 @@ final class RankAssignerTest extends TestCase
     {
         $this->assertSame([], RankAssigner::assignWithTies([]));
     }
+
+    public function test_assign_sequential_is_strict_dense_ordinal_ignoring_ties(): void
+    {
+        // Same score AND same comparison count would TIE under competition
+        // ranking, but the sequential ordinal is strict: 1, 2, 3, 4 — no shared
+        // slots, so neighbour shifts stay clean.
+        $rows = [
+            $this->row(['id' => 1, 'aggregate_score' => 0.9, 'total_comparisons' => 4]),
+            $this->row(['id' => 2, 'aggregate_score' => 0.5, 'total_comparisons' => 4]),
+            $this->row(['id' => 3, 'aggregate_score' => 0.5, 'total_comparisons' => 4]),
+            $this->row(['id' => 4, 'aggregate_score' => 0.1, 'total_comparisons' => 4]),
+        ];
+
+        $this->assertSame([1 => 1, 2 => 2, 3 => 3, 4 => 4], RankAssigner::assignSequential($rows));
+    }
+
+    public function test_assign_sequential_empty_input(): void
+    {
+        $this->assertSame([], RankAssigner::assignSequential([]));
+    }
 }

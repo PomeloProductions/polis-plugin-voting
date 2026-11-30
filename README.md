@@ -4,28 +4,46 @@ An **entity-agnostic head-to-head (pairwise) ranking engine**, delivered as an
 in-process [Polis](https://github.com/PomeloProductions/polis-laravel) plugin.
 
 It implements **one** comparison mechanism — show the user two items, record the
-winner, repeat — that powers **three user-selectable systems**. The engine knows
-nothing about what it ranks: an item is just a polymorphic `(type, id)` with an
-optional `list_id`. The consuming app owns the items (titles, images, metadata);
-the engine only ever stores and reasons about ids.
+winner, repeat. The engine knows nothing about what it ranks: an item is just a
+polymorphic `(type, id)` with an optional `list_id`. The consuming app owns the
+items (titles, images, metadata); the engine only ever stores and reasons about
+ids.
 
 > Phase 1 is the **backend engine only** (this package). No frontend, no app.
 
-## The three systems
+## No built-in "systems" — a strategy + two flags
 
-Every session picks exactly one `system` (**required**, never defaulted):
+The engine owns **no** notion of user-facing "systems". What used to be three
+hard-coded systems (list ranking / cross-list / decision helper) is now a
+**consumer abstraction** composed from two independent pieces:
 
-| `system` | What it does | Same-list pairs? | Persists rankings? |
-|---|---|---|---|
-| `list_ranking` | Persistent pairwise ranking of items **within one list**. Produces the `aggregate_score`. | allowed | yes |
-| `cross_list` | Rank the top items **across lists** (prioritization). Only ever pairs items from **different** lists. Depends on list-ranking scores. | forbidden | yes |
-| `decision_helper` | Ephemeral "which should I pick". Rankings are cleared each session; nothing persists. Includes the "find the best" king-of-the-hill tournament. | allowed | no |
+1. **A bindable `BallotCreationStrategy`** decides *which* votables the next
+   ballot presents — the candidate pool, pair eligibility (same-list rules, focus
+   items, tournament progression) and arity. The package ships
+   `DefaultBallotCreationStrategy` (the original smart selection: score-proximity
+   weighting, low-comparison boost, pair freshness, focus items and the "find the
+   best" tournament). A consumer binds its **own** strategy over the
+   `BallotCreationStrategy` contract — the plugin registers a consumer-override-
+   aware binding (consumer `App\…` wins, package default otherwise), exactly like
+   the engine binding.
 
-**Modifiers** (per session, via `options`): `subset_only` (rank a subset of the
-pool), `is_comprehensive` (exhaustive coverage mode), `is_revote` (re-rank an
-already-ranked list), `is_find_the_best` + `win_goal` (tournament). Smart
-pair-selection (score-proximity weighting, low-comparison boost, pair freshness)
-and placement-confidence are built in.
+2. **Two plain session flags** (via `options`):
+   - `ephemeral` (bool, default `false`) — don't persist rankings beyond the
+     session (the old `decision_helper` behavior); clears prior ephemeral rows on
+     start.
+   - `allow_same_list` (bool, default `true`) — whether the default strategy may
+     pair two items from the same list. Set `false` for a cross-list
+     prioritization (the old `cross_list` behavior).
+
+A consumer composes its own named systems out of a strategy + these flags; the
+engine never branches on them.
+
+**`system`** remains as an **optional, free-form metadata label** on a session
+(e.g. a tab name) — stored verbatim, never interpreted by the engine.
+
+**Other modifiers** (per session, via `options`): `subset_only`,
+`is_comprehensive`, `is_revote`, `is_find_the_best` + `win_goal` (tournament),
+`focus` (a fixed item to place), `list_id`. Placement-confidence is built in.
 
 ## The generic item / list model
 
@@ -37,8 +55,8 @@ new VotableItem(type: App\Models\Song::class, id: 42, listId: 7);
 
 - **`type` + `id`** — a stable polymorphic identity. Any host-owned entity works.
 - **`list_id`** — the generic equivalent of a "list"/"group"/"category" the item
-  belongs to (e.g. an album, a platform, a shelf). Optional; only `cross_list`
-  requires it (to know which pairs straddle lists).
+  belongs to (e.g. an album, a platform, a shelf). Optional; only needed when a
+  strategy reasons about lists (e.g. `allow_same_list = false` straddling lists).
 
 This is a **polymorphic `(votable_type, votable_id)`** identity, chosen over a
 plugin-owned `items` table so the host app never has to sync a mirror of its
@@ -63,13 +81,21 @@ already owns a `voting_sessions` table.
 - **`item_rankings`** — one row per `owner` + `votable` + `voting_type`:
   `wins`, `total_comparisons`, `aggregate_score` (the win rate), `global_rank`,
   `list_rank`, `placement_locked_at`, `first/last_compared_at`.
-- **`voting_sessions`** — a single pass: the required `system` + `voting_type`,
-  polymorphic `owner` + optional `focus_votable` + `list_id`, the modifiers, the
-  smart-selection state, the group/list-pass progression JSON, and the
+- **`voting_sessions`** — a single pass: the required `voting_type`, the optional
+  `system` label + `is_ephemeral`/`allow_same_list` flags, polymorphic `owner` +
+  optional `focus_votable` + `list_id`, the modifiers, the smart-selection state,
+  the group/list-pass progression JSON, and the
   find-the-best tournament state.
-- **`voting_comparisons`** — one recorded comparison: a **normalised**
-  polymorphic pair (`item_a` ≤ `item_b` by handle), the polymorphic `winner`,
-  `skipped`, `first_shown` (for undo), soft-deleted on revote.
+- **`ballots`** — one recorded decision over a **set** of votables: `status`
+  (`pending` / `decided` / `skipped`), `is_auto_resolved`, `group`, the
+  normalised `pair_key` (the order-independent dedup handle for the set, used for
+  the fast "already compared" lookup), `first_shown_votable_*` (for undo),
+  soft-deleted on revote. Head-to-head is the 2-item case; ranked-choice is the
+  N-item case.
+- **`ballot_items`** — one votable within a ballot carrying its `score` (**the
+  vote** — winner `1`, loser `0` for head-to-head; a positional score per item
+  for ranked-choice), plus `was_first_shown` and `position`. There is no winner
+  column: the winner is simply the highest-scoring item.
 
 Owner is **polymorphic** too (`owner_type` + `owner_id`), so the engine ranks per
 any owner entity — a `User` is just one option.
@@ -81,11 +107,11 @@ Routes mount under the prefix the plugin declares (default `voting`, middleware
 
 | Method + URI | Flow |
 |---|---|
-| `POST voting/sessions` | **start** a session (`system` + `voting_type` + `items[]` required) |
+| `POST voting/sessions` | **start** a session (`voting_type` + `items[]` required; `system` optional) |
 | `GET  voting/sessions/{session}/next` | **next comparison** (the pair to show, or `null`) |
 | `POST voting/sessions/{session}/vote` | **cast a vote** (`winner` + `loser`) |
 | `POST voting/sessions/{session}/skip` | skip the presented pair |
-| `POST voting/sessions/{session}/complete` | complete + lock placements (persistent systems) |
+| `POST voting/sessions/{session}/complete` | complete + lock placements (persistent sessions) |
 | `GET  voting/rankings` | **rankings** for an `owner` + `voting_type`, best first |
 
 The same four core flows are available directly on the
@@ -129,7 +155,7 @@ The ranking math lives in standalone, dependency-free calculators under
 [`src/Services`](src/Services) — unit-tested in isolation:
 
 - `AggregateScoreCalculator` — win rate + score-change magnitude.
-- `ComparisonPairKey` — canonical order-independent pair key.
+- `ComparisonPairKey` — canonical order-independent `pair_key` for a set of votables.
 - `RankAssigner` — standard competition ranking with ties.
 - `PlacementConfidenceCalculator` — coverage + stability of a ranking.
 - `ScoreProximityWeighting` — the smart pair-selection weights.
@@ -139,10 +165,11 @@ The ranking math lives in standalone, dependency-free calculators under
 
 Per the fleet test standards:
 
-- **Unit** (`phpunit.xml`, `--testsuite=Unit`) — the pure calculators, the
-  `VotingSystem` enum, and the plugin contract. No DB.
+- **Unit** (`phpunit.xml`, `--testsuite=Unit`) — the pure calculators and the
+  plugin contract (incl. the `BallotCreationStrategy` binding). No DB.
 - **Integration** (`phpunit-app.xml`, `--testsuite=Integration`) — the engine
-  against a real DB across all three systems.
+  against a real DB, incl. persistent/ephemeral/cross-list sessions and the
+  bindable ballot strategy.
 - **Feature** (`phpunit-app.xml`, `--testsuite=Feature`) — one file per endpoint,
   every validation error asserted.
 
