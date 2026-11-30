@@ -32,6 +32,7 @@ use Polis\Plugin\Voting\Support\VotingTables;
  * @property bool|null $allow_same_list
  * @property int $comparisons_made
  * @property array<int, array{type: string, id: int, list_id: int|null}>|null $items
+ * @property-read VotingMethod $method accessor over voting_method (defaults to head-to-head)
  */
 class VotingSession extends Model
 {
