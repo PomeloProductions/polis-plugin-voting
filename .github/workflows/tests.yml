@@ -42,15 +42,15 @@ jobs:
               - '.github/workflows/**'
 
       # Full matrix on push, trimmed to min+max on PRs to save runner minutes.
-      # 8.4 stays in BOTH sets so the PHPStan hard-gate (if: matrix.php == '8.4')
-      # always runs.
+      # 8.4 is the floor (polis-laravel >=0.16 requires PHP >=8.4) and stays in
+      # BOTH sets so the PHPStan hard-gate (if: matrix.php == '8.4') always runs.
       - name: Compute PHP matrix
         id: matrix
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then
-            echo 'php=["8.3","8.4","8.5"]' >> "$GITHUB_OUTPUT"
+            echo 'php=["8.4","8.5"]' >> "$GITHUB_OUTPUT"
           else
-            echo 'php=["8.3","8.4"]' >> "$GITHUB_OUTPUT"
+            echo 'php=["8.4","8.5"]' >> "$GITHUB_OUTPUT"
           fi
 
   phpunit:

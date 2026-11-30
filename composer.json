@@ -40,13 +40,13 @@
         "comment": "The dummy consumer app (App\\, Database\\Factories\\ -> tests/Application) is deliberately NOT mapped here; it is registered dynamically for the Feature/Integration suites only, in tests/bootstrap-app.php, so it never leaks into the standalone Unit suite."
     },
     "require": {
-        "php": ">=8.3.0",
+        "php": ">=8.4.0",
         "illuminate/contracts": "^11.0 || ^12.0 || ^13.0",
         "illuminate/database": "^11.0 || ^12.0 || ^13.0",
         "illuminate/http": "^11.0 || ^12.0 || ^13.0",
         "illuminate/support": "^11.0 || ^12.0 || ^13.0",
         "illuminate/validation": "^11.0 || ^12.0 || ^13.0",
-        "polis/polis-laravel": ">=0.13 <1.0"
+        "polis/polis-laravel": ">=0.16 <1.0"
     },
     "require-dev": {
         "dg/bypass-finals": "^1.6",
