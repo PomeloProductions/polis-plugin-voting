@@ -1,0 +1,26 @@
+name: release-please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# Mirrors polis-laravel: manifest-driven release-please runs on `main` (the
+# release branch); `dev` is the integration branch and feeds `main` via merge.
+# The package is consumed over a Composer VCS repository (not Packagist), so a
+# cut tag is fetched directly from GitHub — no Packagist "force update" step is
+# needed here, unlike polis-laravel.
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          # Manifest-driven configuration; release-please reads both
+          # release-please-config.json and .release-please-manifest.json.
+          token: ${{ secrets.GITHUB_TOKEN }}
