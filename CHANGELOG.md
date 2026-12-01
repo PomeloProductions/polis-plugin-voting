@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.0](https://github.com/PomeloProductions/polis-plugin-voting/compare/v0.1.0...v0.2.0) (2026-12-01)
+
+
+### Features
+
+* apply consumer score/count statistics per ballot item on recordVote ([b93bf0b](https://github.com/PomeloProductions/polis-plugin-voting/commit/b93bf0bf239c53b57795c18b951b4d56e5058be5))
+* apply consumer score/count statistics per ballot item on recordVote ([10228df](https://github.com/PomeloProductions/polis-plugin-voting/commit/10228df4a4eefd8e1e7920cab0dd471beac80126))
+* promote per-ballot consumer statistics to main (cut v0.2.0) ([b3fb2f2](https://github.com/PomeloProductions/polis-plugin-voting/commit/b3fb2f2365639b1171467574565dd74a52a0ae66))
+
 ## 0.1.0 (2026-11-30)
 
 
