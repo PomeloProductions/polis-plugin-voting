@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Polis\Plugin\Voting\Contracts\BallotCreationStrategy;
+use Polis\Plugin\Voting\Contracts\IncrementableStatistic;
 use Polis\Plugin\Voting\Contracts\VotingEngineContract;
 use Polis\Plugin\Voting\Enums\VotingMethod;
 use Polis\Plugin\Voting\Models\Ballot;
@@ -88,29 +89,110 @@ class HeadToHeadVotingService implements VotingEngineContract
         return $this->ballotStrategy->nextBallot($session);
     }
 
+    /**
+     * @param  array<string, array{score?: array<int, IncrementableStatistic>, count?: array<int, IncrementableStatistic>}>  $itemStatistics
+     *                                                                                                                                        Per ballot-item (keyed by {@see VotableItem::handle()}) the consumer's
+     *                                                                                                                                        SCORE list (each gets += the item's ballot score) and COUNT list (each
+     *                                                                                                                                        gets += 1). Empty = the engine maintains no statistics (standalone use).
+     */
     public function recordVote(
         VotingSession $session,
         VotableItem $winner,
         VotableItem $loser,
-        ?VotableItem $firstShown = null
+        ?VotableItem $firstShown = null,
+        array $itemStatistics = []
     ): void {
         // The vote is folded into each votable's score: head-to-head is the
         // 2-item case (winner = 1, loser = 0). Ordered winner-first so position
         // reflects rank.
+        $scores = [[$winner, 1.0], [$loser, 0.0]];
+
+        // A re-vote force-replaces the prior ballot over this set; revert that
+        // ballot's statistic contributions FIRST (before recordBallot deletes it)
+        // so the running tallies net out exactly.
+        if ($itemStatistics !== []) {
+            $this->revertSupersededStatistics($session, [$winner, $loser], $itemStatistics);
+        }
+
         $this->recordBallot(
             $session,
-            scores: [[$winner, 1.0], [$loser, 0.0]],
+            scores: $scores,
             firstShown: $firstShown,
         );
 
         $session->comparisons_made++;
         $session->save();
 
+        // The incremental voting statistics (the consumer's score-sum / ballot-count
+        // cells): apply this ballot's contributions. The item_rankings cache below is
+        // kept for now; it is the per-item fast cache these statistics generalize.
+        if ($itemStatistics !== []) {
+            $this->applyBallotStatistics($scores, $itemStatistics, 1.0);
+        }
+
         if ($this->persistsRankings($session)) {
             $this->applyRankingUpdate($session, $winner, won: true);
             $this->applyRankingUpdate($session, $loser, won: false);
             $this->assignRanks($session->owner_type, $session->owner_id, $session->list_id);
         }
+    }
+
+    /**
+     * Apply each ballot item's statistics: for [votable, score], the item's SCORE
+     * list each receives $sign*score and its COUNT list each receives $sign*1. The
+     * engine stays agnostic — it only applies the consumer-supplied deltas.
+     *
+     * @param  array<int, array{0: VotableItem, 1: float}>  $scores
+     * @param  array<string, array{score?: array<int, IncrementableStatistic>, count?: array<int, IncrementableStatistic>}>  $itemStatistics
+     */
+    private function applyBallotStatistics(array $scores, array $itemStatistics, float $sign): void
+    {
+        foreach ($scores as [$votable, $score]) {
+            $stats = $itemStatistics[$votable->handle()] ?? null;
+            if ($stats === null) {
+                continue;
+            }
+
+            foreach ($stats['score'] ?? [] as $scoreStat) {
+                $scoreStat->applyDelta($sign * (float) $score);
+            }
+            foreach ($stats['count'] ?? [] as $countStat) {
+                $countStat->applyDelta($sign * 1.0);
+            }
+        }
+    }
+
+    /**
+     * Revert the statistic contributions of any prior DECIDED ballot over the same
+     * set (the one {@see recordBallot()} is about to force-replace), reading its
+     * items' scores and applying the inverse via the consumer's statistics (keyed
+     * by the same item handles).
+     *
+     * @param  array<int, VotableItem>  $votables
+     * @param  array<string, array{score?: array<int, IncrementableStatistic>, count?: array<int, IncrementableStatistic>}>  $itemStatistics
+     */
+    private function revertSupersededStatistics(VotingSession $session, array $votables, array $itemStatistics): void
+    {
+        $pairKey = $this->pairKey(...$votables);
+
+        /** @var Ballot|null $existing */
+        $existing = Ballot::query()
+            ->where('voting_session_id', $session->id)
+            ->where('pair_key', $pairKey)
+            ->where('status', Ballot::STATUS_DECIDED)
+            ->first();
+
+        if ($existing === null) {
+            return;
+        }
+
+        $scored = [];
+        $items = BallotItem::query()->where('ballot_id', $existing->id)->get();
+        foreach ($items as $item) {
+            $scored[] = [new VotableItem((string) $item->votable_type, (int) $item->votable_id), (float) $item->score];
+        }
+
+        $this->applyBallotStatistics($scored, $itemStatistics, -1.0);
     }
 
     public function skip(VotingSession $session, VotableItem $itemA, VotableItem $itemB): void

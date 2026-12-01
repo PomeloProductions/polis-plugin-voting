@@ -55,12 +55,20 @@ interface VotingEngineContract
      * Record the outcome of a comparison. The winner/loser must be the two items
      * of a valid pair. Persists the comparison, updates rankings (unless the
      * session is ephemeral), and advances session state.
+     *
+     * @param  array<string, array{score?: array<int, IncrementableStatistic>, count?: array<int, IncrementableStatistic>}>  $itemStatistics
+     *                                                                                                                                        Per ballot item (keyed by {@see VotableItem::handle()}), the consumer's
+     *                                                                                                                                        SCORE statistics (each receives += the item's ballot score) and COUNT
+     *                                                                                                                                        statistics (each receives += 1). The engine applies these deltas (and
+     *                                                                                                                                        the inverse when a re-vote supersedes a prior ballot) but owns nothing
+     *                                                                                                                                        about them. Empty = maintain no statistics.
      */
     public function recordVote(
         VotingSession $session,
         VotableItem $winner,
         VotableItem $loser,
-        ?VotableItem $firstShown = null
+        ?VotableItem $firstShown = null,
+        array $itemStatistics = []
     ): void;
 
     /**
